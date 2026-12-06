@@ -3,15 +3,14 @@
 \begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{backbone_delta.pdf}
-\caption{\textbf{Capability after conversion.} Bars report EdgeRock-4B minus its Qwen3.5-4B source backbone in percentage points, ordered from largest to smallest. Blue highlights the eight benchmark gains; aligned columns give absolute scores (\%).}
+\caption{\textbf{Per-benchmark capability shift relative to the Qwen3.5-4B source backbone across all 29 text tasks.} Horizontal bars show EdgeRock-4B minus Qwen3.5-4B in percentage points, ordered from largest gain ($+16.8$ pp on MBPP) to largest regression ($-15.7$ pp on HellaSwag). Blue bars denote the eight improved benchmarks; gray bars denote the 21 benchmarks with lower scores after conversion and staged post-training. Right-hand columns list absolute scores (\%).}
 \label{fig:delta}
 \end{figure}
 
-\subsection{In the range of compact models with growing memory}
+\subsection{Comparison Against Compact Growing-History Models}
 \label{sec:peer-capability}
-Against compact models whose histories grow, EdgeRock-4B reasons in the same range. On AIME 2024--2026, its 82.9\% lies between Granite4.2-3B (82.2\%) and Qwen3.5-4B (86.1\%), with MiniCPM5-2B at 87.8\%, and well above Nemotron-3-Nano-4B (57.1\%), LFM2.5-2.6B (56.2\%), Gemma4-E4B (40.1\%), and Phi-4-mini-reasoning (38.9\%) (Table~\ref{tab:peer-capability}; Appendix~\ref{app:growing-results}). EdgeRock-4B's advantage over MiniCPM5-2B is larger on MMLU-Pro and SuperGPQA, which test knowledge-intensive reasoning (Table~\ref{tab:peer-capability}).
 
-EdgeRock-4B also leads LFM2.5-2.6B on \textbf{28 of 29 benchmarks} (Appendix~\ref{app:growing-results}).
+Despite operating within a constant $97.76\,\mathrm{MiB}$ persistent state, EdgeRock-4B performs competitively with compact 2B--8B models whose KV caches grow linearly with sequence length. On AIME 2024--2026, EdgeRock-4B's 82.9\% mean pass@1 falls within the top compact-reasoning tier alongside Granite4.2-3B (82.2\%), Qwen3.5-4B (86.1\%), and MiniCPM5-2B (87.8\%), while substantially outperforming Nemotron-3-Nano-4B (57.1\%), LFM2.5-2.6B (56.2\%), Gemma4-E4B-it (40.1\%), and Phi-4-mini-reasoning (38.9\%) (Table~\ref{tab:peer-capability}; Appendix~\ref{app:growing-results}). Across all 29 text benchmarks, EdgeRock-4B's equal-weight mean of \textbf{77.2\%} slightly exceeds MiniCPM5-2B (76.7\%), driven by large leads on broad graduate and multi-disciplinary knowledge benchmarks such as MMLU-Pro (79.8\% vs.\ 65.3\%) and SuperGPQA (60.0\% vs.\ 40.9\%), while trailing MiniCPM5-2B on LiveCodeBench v6 (61.6\% vs.\ 83.3\%). Relative to LFM2.5-2.6B, EdgeRock-4B achieves higher scores on \textbf{28 of 29 benchmarks} (Appendix~\ref{app:growing-results}).
 
 \PeerCapabilityResults
 

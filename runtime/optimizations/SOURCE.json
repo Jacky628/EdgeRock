@@ -46,6 +46,8 @@
   "physical_ring_attention_change": {
     "source_diagnostic_run": "edgerock-bf16-runtime-grouped-sdpa-repeat-20261018-v16",
     "release_inference_kernels_sha256": "564820a8692d5e9526040463b746e3cbc8b709c41b2e84f7188cdae60b067292",
+    "current_inference_kernels_sha256": "5329d864b0c3683214ec997d39d34ca711ee74c256211336628a73049be90fc2",
+    "current_inference_kernels_note": "Adds optional per-layer window in prepare_fixed_memory_swa_cache_for_physical_ring_ and writer_mode guard in enable_independent_memory_packed_projections; Hopper SM90 re-acceptance completed 2026-12-02 (see hopper_reacceptance_2026_12_01).",
     "formal_acceptance": {
       "status": "passed",
       "date": "2026-10-18",
@@ -116,6 +118,53 @@
           "release_peak_allocated_gib": 63.54788160324097,
           "release_timed_tokens_repeatable": true,
           "cache_bytes_equal": true
+        }
+      }
+    },
+    "hopper_reacceptance_2026_12_01": {
+      "status": "passed",
+      "date": "2026-12-02",
+      "run_id": "hw-acceptance-20261201",
+      "inference_kernels_sha256": "5329d864b0c3683214ec997d39d34ca711ee74c256211336628a73049be90fc2",
+      "environment": "NVIDIA H100 80GB HBM3 (SM90); PyTorch 2.8.0+cu128; CUDA 12.8; cuDNN 91002; Triton 3.4.0; flash_attn 2.8.3; causal_conv1d 1.6.2.post1; tilelang 0.1.9",
+      "checks": [
+        "105 passed unit tests on H100 SXM",
+        "8/8 frozen optimization file SHA-256 unchanged",
+        "3 independent benchmark processes per batch (4K+2K) with BF16 recurrent storage",
+        "2 independent process token-equality SHA-256 checks per batch",
+        "B=1 128K+4K O(1) bounded memory check (16.00 GiB <= 18.0 GiB)",
+        "4 workload modes (fixed_shared, unique_prompts, natural_stop, mixed_length)",
+        "Phase 3 CUDA Triton experimental kernels, Phase 4 serving/prefix-cache/speculative, Phase 5 four eval suites, Phase 6 vLLM & SGLang adapters"
+      ],
+      "batches": {
+        "1": {
+          "validation_passed": true,
+          "trials_output_tps": [
+            201.870977556971,
+            205.86421994349413,
+            205.03962146174692
+          ],
+          "median_output_tps": 205.03962146174692,
+          "peak_allocated_gib": 14.269561767578125,
+          "repeat_prefill_4096_cap_512_sha256": "6214d6d23b854ab25458a3418ef056d6d626981a18ac465420e18257a5ffbfb9",
+          "release_timed_tokens_repeatable": true,
+          "long_context_128k_4k_peak_allocated_gib": 16.00017213821411,
+          "long_context_128k_4k_output_tps": 180.96983714609573,
+          "long_context_128k_4k_decode_tps": 208.5404414386349
+        },
+        "512": {
+          "validation_passed": true,
+          "trials_output_tps": [
+            8029.829797424017,
+            8022.866703593234,
+            8026.0252972033795
+          ],
+          "median_output_tps": 8026.0252972033795,
+          "peak_allocated_gib": 63.577773571014404,
+          "shared_bf16_weight_bytes": 5317853184,
+          "bitwise_weight_checks": 216,
+          "repeat_prefill_1024_cap_256_sha256": "528d116e0ba91169cdf6a01139d58a5d135461842fcf31ebabea152acca659bd",
+          "release_timed_tokens_repeatable": true
         }
       }
     }

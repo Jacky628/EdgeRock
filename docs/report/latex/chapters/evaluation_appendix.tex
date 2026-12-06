@@ -1,48 +1,58 @@
-\section{Evaluation and verification protocol}
+\section{Evaluation, Statistical Inference, and Stress-Testing Protocols}
 \label{app:protocol}
 
-\paragraph{Text evaluation and sampling}
-Text evaluation uses fixed prompts, reference answers, and executable tests across 29 benchmarks.
+\subsection{Text, Visual, and Diagnostic Evaluation Settings}
+
+Text evaluation uses fixed prompt templates, reference-independent answer extraction, and isolated executable verifiers across 29 benchmarks. Prompts formatted via \texttt{runtime/\allowbreak chat\_template.jinja} terminate with \texttt{<|im\_start|>\allowbreak assistant\textbackslash n\allowbreak <think>\textbackslash n} so generated tokens begin inside the reasoning segment; responses that emit a redundant opening \texttt{<think>} or fail to close \texttt{</think>} before a non-empty answer are flagged by protocol checks.
 
 \begin{table}[!htbp]
 \small
+\caption{EdgeRock-4B text evaluation and sampling configuration.}
 \begin{tabularx}{\textwidth}{@{}p{4.7cm}X@{}}
 \toprule
 Parameter & EdgeRock-4B text evaluation setting\\
 \midrule
-Independent responses per item & $K_{\mathrm{eval}}=64$ for fewer than 100 questions; $16$ for 100--10,000 questions; $1$ above 10,000 questions\\
-Sampling & Temperature 0.6; top-$p$ 0.95; top-$k$ 20; presence penalty 0\\
-Seed / response cap & 20260923 / 131,072 tokens\\
-Stopping & EOS, token cap, or an exact 128--256-token mechanical loop repeated eight times\\
+Independent rollouts per item & $K_{\mathrm{eval}}=64$ for $<100$ questions; $16$ for $100$--$10{,}000$ questions; $1$ above $10{,}000$ questions\\
+Sampling parameters & Temperature $0.6$; top-$p$ $0.95$; top-$k$ $20$; presence penalty $0.0$\\
+Master seed / response cap & $20260923$ / $131{,}072$ generated tokens\\
+Stopping criteria & EOS (\texttt{248044}/\texttt{248046}), token cap, or an exact $128$--$256$-token loop repeated $8$ times\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Binary task scores report mean pass@1 with benchmark-prescribed subject or subtask aggregation. Repetition counts vary by model and benchmark. AIME pools responses within each edition and weights the 2024--2026 editions equally.
+Binary tasks report unbiased \emph{mean pass@1} across the $K_{\mathrm{eval}}$ independent samples (not $\mathrm{pass}@K_{\mathrm{eval}}$), aggregated per each benchmark's official subject or subtask weighting. AIME pools rollout scores within each edition and weights 2024, 2025, and 2026 equally. Math verification (\texttt{\_verify math}) extracts committed answers independently of ground truth, prioritizing post-\texttt{</think>} final answers while permitting unambiguous terminal reasoning answers under symbolic equivalence; conflicting or unresolved outputs receive zero credit. Code tasks (\texttt{\_verify code}) apply program extraction followed by sandboxed unit-test execution. IFEval and IFBench (\texttt{\_verify instruction}) run official strict constraint verifiers with deterministic language-detector seed $0$. BBH, BBEH, and CMMLU retain subtask/subject macro-averages; MMLU-Redux uses audited choices; MuSR averages its three subtask accuracies; DROP contributes token F1 to the 29-benchmark mean; and LogiQA2 evaluates the English test split.
 
-\paragraph{Task-specific verification and aggregation}
-The verifier extracts a committed answer independently of the reference, preferring the final-answer region and accepting a terminal answer in the reasoning region for semantic scoring. Conflicting or unresolved answers receive no credit. Code scores use relaxed program extraction followed by executable tests. IFEval and IFBench use strict constraint checkers, with language-detector seed 0.
-
-BBH, BBEH and CMMLU retain their subtask or subject macro-averages; MMLU-Redux uses corrected choices. MuSR averages its three task accuracies. DROP reports token F1 and exact match, with F1 contributing to the 29-benchmark mean. LogiQA2 uses accuracy on the supplied English panel. Benchmark means assign equal weight to each benchmark, retaining its designated primary metric.
-
-\paragraph{Visual and long-memory evaluation}
 \begin{table}[!htbp]
 \small
-\begin{tabularx}{\textwidth}{@{}p{3.1cm}X X@{}}
+\caption{Visual reasoning and 16K--130K long-memory diagnostic configurations.}
+\begin{tabularx}{\textwidth}{@{}p{3.3cm}X X@{}}
 \toprule
-Parameter & Visual evaluation & Long-memory diagnostics\\
+Parameter & Single-image visual evaluation & Long-memory diagnostics (256 contexts)\\
 \midrule
-Generation & $K_{\mathrm{eval}}=1$; thinking enabled & Greedy $K_{\mathrm{eval}}=1$\\
-Arithmetic / batch & Reference / 128 & Reference / 1\\
-Sampling & Temperature 1.0; top-$p$ 0.95; top-$k$ 20; presence penalty 1.5 & Greedy selection\\
-Seed & 20260912 & 2026091707\\
-Response cap & 32,768 tokens & 1,024 tokens\\
-Input extent & 65,536--4,194,304 pixels & Approximately 16K--130,000 tokens\\
+Decoding mode & Sampled $K_{\mathrm{eval}}=1$; thinking enabled & Greedy ($\arg\max$), $K_{\mathrm{eval}}=1$\\
+Execution / batch size & Reference arithmetic / $128$ & Reference arithmetic / $1$\\
+Sampling parameters & Temp.\ $1.0$; top-$p$ $0.95$; top-$k$ $20$; pres.\ pen.\ $1.5$ & Deterministic greedy selection\\
+Seed / response cap & $20260912$ / $32{,}768$ tokens & $2026091707$ / $1{,}024$ tokens\\
+Input extent & $65{,}536$--$4{,}194{,}304$ pixels & $\approx 16\mathrm{K}$--$130{,}000$ tokens\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-The six reported visual benchmarks are AI2D, ChartQA, MMBench EN/CN, MME and POPE; the visual benchmark mean weights them equally. Answer-weighted accuracy, MME category points and MMBench circular accuracy remain separate metrics. EdgeRock scores 1,600.4 MME Perception points, 728.2 Cognition points, and 2,328.7 total points. MMBench EN circular accuracy is 81.6\%; six-benchmark answer-weighted accuracy is 85.5\%.
+Across the six visual benchmarks (AI2D, ChartQA, MMBench EN/CN, MME, POPE), Table~\ref{tab:visual-results} reports equal-weight answer-level accuracy (84.9\%). On auxiliary visual metrics, EdgeRock-4B achieves $1{,}600.4$ MME Perception points, $728.2$ Cognition points ($2{,}328.7$ total points), $81.6\%$ MMBench EN circular accuracy, and $85.5\%$ sample-weighted accuracy across all six benchmarks.
 
-The memory suite has 256 contexts and 1,024 queries: 64 contexts each for exact retrieval, state-update interpretation, cross-document combination and variable binding, with four queries per context. Query accuracy measures individual answers; complete-context success requires all four answers to be correct. Paired interventions change distant evidence while holding the surrounding structure fixed, testing answers that should change or remain stable; paired accuracy requires \emph{both} answers to be correct. The branch-disabled intervention retains the trained backbone and local window.
+\subsection{Cluster-Level Bootstrap Confidence Intervals}
 
+In both multi-rollout text benchmarks ($K_{\mathrm{eval}}\in\{16,64\}$ per \texttt{question\_id}) and multi-query long-context evaluations ($4$ queries per \texttt{context\_id}), observations within a cluster share prompt conditioning and latent difficulty. Let $\mathcal G=\{c_1,\ldots,c_M\}$ denote the $M$ distinct clusters (optionally partitioned into benchmark strata $\mathcal S$), and let $\mathcal R_{c_m}$ be the set of scored attempts belonging to cluster $c_m$. For $B_{\mathrm{boot}}=1{,}000$ replicates (\texttt{cluster\_bootstrap\_ci}), each bootstrap sample draws $M_s$ cluster IDs with replacement within each stratum $s\in\mathcal S$, concatenates their constituent attempt records $\mathcal R^{(r)}$, and evaluates the exact benchmark aggregation callback $\hat\theta^{(r)}=\mathcal M(\mathcal R^{(r)})$ (preserving macro-averaged subtasks such as MuSR, BBH, and CMMLU). Two-sided $(1-\alpha)$ percentile intervals report $[\hat\theta_{(\alpha/2)},\hat\theta_{(1-\alpha/2)}]$ alongside bootstrap standard error; inputs with $M\le 1$ are flagged \texttt{estimable=False, unreliable\_single\_cluster=True}. Paired system comparisons (\texttt{paired\_cluster\_bootstrap\_ci}) verify $100\%$ attempt-identity pair coverage ($\texttt{pair\_coverage}=1.0$) before resampling shared clusters synchronously to compute $\Delta\hat\theta^{(r)}=\mathcal M(\mathcal R_A^{(r)})-\mathcal M(\mathcal R_B^{(r)})$.
+
+\subsection{Seven-Track Long-Context Memory Stress Protocol}
+
+To evaluate memory scaling systematically across controlled failure axes (\texttt{runtime/evaluation/stress\_suite.py}), \texttt{run.py stress-gen} and \texttt{evaluate -\/-suite stress} construct exact-token-count prompts (calibrated via binary search over chat-templated tokenization while preserving full queries) across seven tracks:
+\begin{enumerate}
+\item \textbf{\texttt{multi\_fact\_density}:} Varies independent key--value record count $N_{\mathrm{facts}}$ before filler telemetry to measure anchor capacity saturation.
+\item \textbf{\texttt{state\_update\_conflict}:} Applies $N_{\mathrm{updates}}$ sequential overwrites to a tracked variable, scoring exact final-value recall while separately recording \texttt{stale\_value\_error} (emitting an outdated epoch value).
+\item \textbf{\texttt{salient\_distractor\_flood}:} Injects $N_{\mathrm{distractors}}$ high-salience priority-override decoy alerts after a quiet baseline assignment to test whether scorer threshold inflation ($\tau_{b,g}$) evicts low-salience true premises.
+\item \textbf{\texttt{task\_switch\_revisit}:} Interposes an $N_{\mathrm{switches}}$-step arithmetic verification chain between initial variable binding and delayed recall (single-prompt task-switch proxy).
+\item \textbf{\texttt{semantic\_paraphrase}:} Queries distant bindings using paraphrased entity descriptions with zero lexical identifier overlap between write context and query.
+\item \textbf{\texttt{unanswerable\_abstention}:} Queries redacted specifications alongside plausible decoys, paired with answerable control queries on the identical context ID (\texttt{paired\_controls=True}) to separate genuine abstention calibration from blanket refusal (\texttt{hallucinated\_on\_unanswerable}).
+\item \textbf{\texttt{multimodal\_slot\_competition}:} Interleaves $N_{\mathrm{patches}}$ structured visual-patch descriptors after a document header tag (text-only patch-stream proxy) to probe cross-stream candidate competition.
+\end{enumerate}

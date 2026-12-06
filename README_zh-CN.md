@@ -302,7 +302,7 @@ EdgeRock-4B 的注意力 KV 相对于序列长度保持 **O(1)**。每条序列�
 
 以下结果均在单张 **Hopper 80GB GPU** 上获得，使用 BF16 权重与 KV、普通自回归解码，状态驻留 GPU。EdgeRock-4B 在 batch size 为 1 时使用 FP32 GDN 状态，其余 batch 使用 FP16 状态存储，更新计算均保持 FP32；Qwen3.5-4B 使用 FP32 GDN 状态。EdgeRock 将 CUDA Graphs 与融合 BF16 算子结合，并共享原始投影与打包投影的权重存储，消除 4.95 GiB 的重复权重，在保持历史容量不变的情况下支持 batch size 512。
 
-通用后端支持通过 PyTorch 在 CPU 和 CUDA 上运行。Hopper 优化路径需要安装[推理指南](USAGE.md)中列出的额外依赖。**fast** 配置使用 BF16 权重与 KV；batch size 为 1 时使用 FP32 GDN 状态，批量运行时使用 FP16 状态存储，更新计算均保持 FP32，不使用 INT8。
+通用后端支持通过 PyTorch 在 CPU 和 CUDA 上运行。Hopper 优化路径需要安装[推理指南](USAGE.md)中列出的额外依赖。已发布的 **fast** 配置在全部 CUDA batch size 下统一使用 BF16 权重、注意力 KV 与 GDN 循环状态存储（`bf16_non_anchor`），更新计算均保持 FP32，不使用 INT8。
 
 </details>
 

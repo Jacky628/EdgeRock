@@ -1,207 +1,283 @@
-\section{How is EdgeRock built?}
+\section{Architecture, Parameter Accounting, and Conversion Training}
 \label{sec:architecture}
 
-\subsection{Decoder layout}
+\subsection{Hybrid Decoder Topology}
 
-EdgeRock-4B adapts the Qwen3.5-4B language backbone~\cite{qwen35}. It retains 24 Gated DeltaNet (GDN) layers and replaces its eight full-attention layers with a 1,024-position sliding window~\cite{longformer} plus an independent RMA module. The resulting pattern is
+EdgeRock-4B is constructed by converting the 32-layer Qwen3.5-4B language-and-vision backbone~\cite{qwen35} into a strictly bounded-state architecture. It preserves the 24 Gated DeltaNet (GDN) linear-attention layers~\cite{gateddeltanet} and replaces the eight full-attention layers—located at zero-based layer indices $\mathcal L_{\mathrm{RMA}}=\{3,7,11,15,19,23,27,31\}$—with a parallel combination of $W=1{,}024$-position sliding-window attention (SWA)~\cite{longformer} and an independent Rock Memory Anchor (RMA) module:
 \begin{equation}
 \bigl[\mathrm{GDN},\ \mathrm{GDN},\ \mathrm{GDN},\ \mathrm{SWA}_{1024}\parallel\mathrm{RMA}\bigr]\times8.
+\label{eq:layer-pattern}
 \end{equation}
-Every sequence mixer is followed by a feed-forward sublayer; each of the eight RMA modules has its own parameters and state. Image features from the visual encoder and merger join text embeddings in a shared decoder input sequence (Figure~\ref{fig:architecture}a).
+Each sequence-mixing block is followed by a SwiGLU feed-forward sublayer of intermediate dimension $9{,}216$; each of the eight RMA modules maintains dedicated parameters and independent per-sequence state. Visual inputs processed by the Qwen3.5 vision encoder and spatial merger are interleaved with text token embeddings in a shared causal token stream using 4D position identifiers (one physical causal index plus three interleaved multimodal rotary axes; Figure~\ref{fig:architecture}a).
 
 \begin{figure}[!tbp]
 \centering
 \includegraphics[width=\linewidth]{architecture_overview.pdf}
-\caption{\textbf{EdgeRock architecture.} \textbf{(a)} Text and image features share a decoder combining recurrence, local attention, and RMA. \textbf{(b)} Per KV group, admission selects up to 1,024 records from the committed bank and 256 writer-generated candidates. Selections become readable in the next block. \textbf{(c)} Current queries read committed anchors; null attention and a query-conditioned signed gate control their contribution to the residual stream alongside local attention.}
+\caption{\textbf{EdgeRock architecture.} \textbf{(a)} Multimodal text and visual embeddings traverse a 32-layer hybrid decoder combining GDN recurrence, local sliding-window attention, and RMA. \textbf{(b)} Within each KV group, causal admission evaluates $C=256$ writer-generated candidates alongside up to $K=1{,}024$ committed anchors at block boundaries; committed updates become visible starting in the subsequent block. \textbf{(c)} Queries attend over the committed anchor bank augmented with a zero-valued null slot, and a query-conditioned signed gate modulates the retrieved contribution before residual addition alongside local attention.}
 \label{fig:architecture}
 \end{figure}
 
-GDN uses fixed-dimensional recurrent matrices~\cite{gateddeltanet}. The local window and anchor bank retain separate KV records; a source position may appear in both.
+GDN layers maintain fixed-dimensional recurrent state matrices ($32$ value heads of key/value dimension $128\times128$) paired with short causal depthwise convolutions (kernel width $4$). In each hybrid attention layer, the local SWA ring buffer and the RMA bank maintain distinct KV representations; a given source token position $t$ may simultaneously reside in both the recent sliding window and one or more KV-group anchor banks.
 
-\Needspace{12\baselineskip}
-\subsection{Fixed capacity, adaptive content}
+\subsection{Causal State-Space Transition}
 
-EdgeRock keeps the size of its persistent history constant and updates only its contents. Let $t=0,1,\ldots$ index causal sequence positions and $b(t)=\lfloor t/C\rfloor$ identify the current candidate block of $C=256$ positions. Immediately before position $t$,
+EdgeRock fixes the tensor geometry of its persistent history while adapting its stored content causally. Let $t\in\{0,1,\ldots\}$ denote the logical zero-based position of valid tokens, and let $b(t)=\lfloor t/C\rfloor$ denote the index of the current candidate block of width $C=256$. Immediately prior to processing token $t$, the complete persistent history state and single-step transition are given by
 \begin{align}
-\mathcal H_t&=(\mathcal R_t,\mathcal L_t,\mathcal M_{b(t)},\mathcal C_t,\pi_t),\label{eq:history-state}\\
-(y_t,\mathcal H_{t+1})&=F_\theta(x_t,\mathbf p_t,\mathcal H_t).\label{eq:history-transition}
+\mathcal H_t &= (\mathcal R_t,\mathcal L_t,\mathcal M_{b(t)},\mathcal C_t,\pi_t),\label{eq:history-state}\\
+(y_t,\mathcal H_{t+1}) &= F_\theta(x_t,\mathbf p_t,\mathcal H_t),\label{eq:history-transition}
 \end{align}
-Here $x_t$ is the input embedding, $y_t$ is the decoder output, and $\mathbf p_t$ contains the rotary coordinates. Across the decoder, $\mathcal R_t$ collects recurrent states, $\mathcal L_t$ local KV, $\mathcal M_{b(t)}$ committed anchor banks, $\mathcal C_t$ pending candidates, and $\pi_t$ progress metadata.
+where $x_t\in\mathbb R^D$ ($D=2{,}560$) is the input embedding, $y_t$ is the output hidden state, and $\mathbf p_t$ denotes the rotary position coordinates. Across layers, $\mathcal R_t$ aggregates the 24 GDN recurrent and convolution states, $\mathcal L_t$ stores the eight SWA KV rings, $\mathcal M_{b(t)}$ holds the committed RMA banks fixed throughout block $b(t)$, $\mathcal C_t$ buffers up to $C$ pending intra-block RMA candidates, and $\pi_t$ records slot-validity, position, and block-occupancy metadata.
 
-\subsection{Integration into the reasoning computation}
+\subsection{Parallel Residual Integration and Exact Parameter Accounting}
 
-Suppressing layer indices, each local-plus-RMA layer integrates retrieved information into the residual stream alongside local attention:
+Suppressing the layer index $l\in\mathcal L_{\mathrm{RMA}}$, each SWA-plus-RMA block injects local and distant context in parallel into the residual stream prior to the feed-forward network:
 \begin{align}
-z_t &= h_t+\mathrm{SWA}(\mathrm{Norm}_{\mathrm{local}}(h_t))+\mathrm{RMA}(h_t,\mathcal M_{b(t)}),\\
-h_t^{\mathrm{out}} &= z_t+\mathrm{MLP}(\mathrm{Norm}_{\mathrm{ffn}}(z_t)).
+z_t &= h_t+\mathrm{SWA}\bigl(\mathrm{Norm}_{\mathrm{local}}(h_t)\bigr)+\mathrm{RMA}\bigl(h_t,\mathcal M_{b(t)}\bigr),\\
+h_t^{\mathrm{out}} &= z_t+\mathrm{MLP}\bigl(\mathrm{Norm}_{\mathrm{ffn}}(z_t)\bigr).
 \end{align}
-RMA uses independent normalization, writing, admission, query, key, and value projections, and output projection. The residual $z_t$ carries local and retrieved information to later layers.
+Unlike eviction caches that share SWA key--value projections, RMA parameterizes its own input RMSNorm, SwiGLU writer, causal admission scorer, grouped query/key/value projections, query/key RMSNorms, signed output gate, and output projection. Table~\ref{tab:architecture} specifies the architectural hyper-parameters alongside the exact parameter ledger audited from the model configuration (\texttt{audit\_\allowbreak architecture\_\allowbreak and\_state}). Across all eight RMA modules, EdgeRock-4B introduces exactly $372{,}310{,}272$ parameters ($46{,}538{,}784$ per layer). During deterministic backbone conversion (\texttt{convert\_\allowbreak qwen35\_\allowbreak to\_edgerock}), the writer down-projection $W_{\mathrm{down}}$, the scorer output matrix $W_{a,2}$, and the output gate parameters $(s_h,b_h,c_h)$ are initialized to zero so that converted checkpoints preserve the exact functional mapping of the source SWA-truncated backbone at initialization step zero.
 
 \begin{table}[!htbp]
 \centering\small
-\caption{EdgeRock-4B configuration.}
+\caption{EdgeRock-4B architectural configuration (left) and exact RMA parameter ledger across eight hybrid layers (right).}
 \label{tab:architecture}
-\begin{tabularx}{\linewidth}{@{}YlYl@{}}
+\begin{tabularx}{\linewidth}{@{}Yl@{\hspace{14pt}}Yrr@{}}
 \toprule
-Quantity & Value & Quantity & Value\\
+Backbone / RMA setting & Value & RMA submodule ($l\in\mathcal L_{\mathrm{RMA}}$) & Per layer & 8-layer total\\
 \midrule
-Model scale & 4B & RMA parameters & 372M\\
-Recurrent / local-plus-RMA layers & 24 / 8 & Residual width & 2,560\\
-Attention query heads / KV groups & 16 / 4 & Attention head dimension & 256\\
-Local window $W$ & 1,024 & Committed capacity $K$ & 1,024\\
-Candidate block $C$ & 256 & RMA KV precision & BF16\\
+Backbone scale / vocab size & 4B / 248,320 & Independent $Q,K,V,O$ projections & 26,214,400 & 209,715,200\\
+GDN / $(\mathrm{SWA}\parallel\mathrm{RMA})$ layers & 24 / 8 & Residual SwiGLU writer ($D_{\mathrm{w}}=2{,}560$) & 19,660,800 & 157,286,400\\
+Residual width $D$ / FFN width & 2,560 / 9,216 & Causal admission scorer ($2560\!\to\!256\!\to\!4$) & 656,384 & 5,251,072\\
+Query heads $H$ / KV groups $G$ & 16 / 4 & Input, $Q$, $K$ RMSNorms ($2560+256+256$) & 3,072 & 24,576\\
+Attention head dimension $d$ & 256 & Signed output gate ($s_h,b_h,c_h$) & 4,128 & 33,024\\
+\cmidrule(l{4pt}){3-5}
+Local window $W$ / bank $K$ / block $C$ & 1,024 / 1,024 / 256 & \textbf{Total added RMA parameters} & \textbf{46,538,784} & \textbf{372,310,272}\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
 \FloatBarrier
-\subsection{Staged conversion}
+\subsection{Staged Conversion, Scorer Supervision, and Controlled Ablation Design}
 \label{sec:training}
-EdgeRock-4B is converted from Qwen3.5-4B in four stages. RMA adaptation (M0) teaches the new RMA modules to retain and retrieve information needed for later predictions. Joint adaptation (R) trains RMA together with the recurrent and local-attention backbone, so downstream layers learn to use what is retrieved. Supervised post-training (S) develops general-purpose responses with the adapted history mechanism, and reinforcement learning with verifiable rewards (RLVR)~\cite{tulu3,deepseekr1} refines responses using feedback on answer correctness and task completion. Section~\ref{sec:diagnostic} tracks memory accuracy after each stage (Figure~\ref{fig:memory}a).
 
-\section{How does RMA preserve distant information?}
+EdgeRock-4B is obtained from pretrained Qwen3.5-4B weights via a four-stage conversion curriculum:
+\begin{enumerate}
+\item \textbf{RMA Adaptation ($\mathrm{M0}$):} The Qwen3.5 backbone is frozen while the $372.31\mathrm{M}$ RMA parameters (writer, scorer, projections, and gates) are warmed up so the anchor banks learn to write and retrieve non-local representations.
+\item \textbf{Joint Long-Context Adaptation ($\mathrm{R}$):} All backbone GDN, SWA, MLP, and RMA parameters are unfrozen and jointly trained on extended sequences (up to 64K--256K tokens) so downstream layers adapt to rely on retrieved anchors alongside recurrent and windowed context.
+\item \textbf{Supervised Post-Training ($\mathrm{S}$):} Full-model supervised fine-tuning instills structured chain-of-thought reasoning (under the assistant \texttt{<think>} protocol) and aligns multimodal visual-text representations.
+\item \textbf{Reinforcement Learning with Verifiable Rewards ($\mathrm{RLVR}$):} Policy optimization with executable math, code, and instruction verifiers~\cite{tulu3,deepseekr1} refines multi-step reasoning accuracy and answer formatting.
+\end{enumerate}
+
+\paragraph{Discrete top-$K$ gradient blocking and auxiliary ranking supervision.}
+A critical methodological subtlety in RMA is how the causal admission scorer $\theta_{\mathrm{adm}}=(W_{a,1},W_{a,2})$ receives learning signal. During forward execution, admission scores $a_{t,g}\in\mathbb R$ enter the model exclusively through the discrete $\operatorname{TopK}$ index selection operator (Equation~\ref{eq:commit-update}) and do not multiply the attention logits or values in the committed-bank read (Equation~\ref{eq:committed-read}). Consequently, away from measure-zero score ties where the selected index set $\mathcal I_{b,g}$ changes discontinuously, the read output $e_{t,h}$ is locally constant with respect to $a_{\tau,g}$, yielding $\nabla_{\theta_{\mathrm{adm}}}\mathcal L_{\mathrm{LM}}=\mathbf 0$ under standard backpropagation (reflected in \texttt{scores.detach()} within the parallel prefix scan). Meanwhile, detaching the normalized hidden state fed to the scorer ($u_t^{\mathrm{adm}}=\operatorname{sg}(u_t)$) prevents auxiliary admission gradients from perturbing the backbone representations, while leaving $\theta_{\mathrm{adm}}$ fully differentiable with respect to an explicit admission loss.
+
+In our open-source reference training framework (\texttt{runtime/training/}), $\theta_{\mathrm{adm}}$ is trained jointly with language modeling (or RLVR policy optimization) via a block-local pairwise margin-ranking objective~\cite{ranknet}:
+\begin{equation}
+\mathcal L_{\mathrm{total}} = \mathcal L_{\mathrm{LM}} + \lambda_{\mathrm{rank}}\frac{1}{|\mathcal L_{\mathrm{RMA}}|}\sum_{l\in\mathcal L_{\mathrm{RMA}}}\mathcal L_{\mathrm{rank}}^{(l)},
+\label{eq:joint-loss}
+\end{equation}
+where for each layer $l$, completed commit block $b$, and KV group $g$, candidate pairs $\mathcal P_{l,b,g}=\{(i,j)\in\mathcal B_b^2 : y_{l,b,i,g}-y_{l,b,j,g}>\epsilon_u\}$ are supervised against non-negative post-hoc utility targets $y_{l,b,i,g}$:
+\begin{equation}
+\mathcal L_{\mathrm{rank}}^{(l)} = \frac{1}{|\mathcal P_l|}\sum_{b,g}\sum_{(i,j)\in\mathcal P_{l,b,g}}
+(y_{l,b,i,g}-y_{l,b,j,g})\,\operatorname{softplus}\!\Bigl(m - \bigl(a_{l,b,i,g}-a_{l,b,j,g}\bigr)\Bigr),
+\label{eq:pairwise-ranking}
+\end{equation}
+with default margin $m=0.25$ and threshold $\epsilon_u=10^{-4}$ (falling back to zero-centered MSE if $\mathcal P_{l,b,g}=\varnothing$). Crucially, post-hoc utilities $y_{l,b,i,g}$ are computed offline under \texttt{torch.no\_grad()} strictly from future non-local query positions $q$ satisfying $q-i\ge W$ (after candidate $i$ has exited the local SWA window) within a bounded horizon of $H_b$ blocks: future tokens supply \emph{training targets only}, whereas the student scorer input $u_i$ remains strictly causal. The reference stack implements four utility proxies (detailed in Appendix~\ref{app:extensions}): gate-weighted non-local attention mass (default in stages $\mathrm{M0},\mathrm{R},\mathrm{RLVR}$), value-norm-weighted attention, exact leave-one-out read-vector sensitivity $\|r-r_{-k}\|_2=\frac{w_k}{1-w_k}\|v_k-r\|_2$ (default in stage $\mathrm{S}$), and exact token-level output $\mathrm{KL}(p_{\mathrm{full}}\parallel p_{-(k,g)})$ for short calibration sequences. A minimal reproducible CPU verification (\texttt{run.py train-demo}) confirms that $\|\nabla_{\theta_{\mathrm{adm}}}\mathcal L_{\mathrm{LM}}\|_2=0.0$ when $\lambda_{\mathrm{rank}}=0$, whereas enabling Equation~\ref{eq:joint-loss} yields non-zero scorer gradients and drives held-out synthetic binding ranking accuracy from $\le 0.55$ to $\ge 0.85$. We note as an explicit disclosure boundary that while the reference equations, stage-wise freeze masks, and minimal verification are released in code, the proprietary multi-trillion-token corpora, RLVR rollout traces, and distributed cluster budgets used to produce the released EdgeRock-4B checkpoint are outside the inference repository.
+
+\paragraph{Controlled ablation architecture suite.}
+Because converting Qwen3.5-4B to EdgeRock-4B simultaneously alters the attention mechanism, adds $372.31\mathrm{M}$ RMA parameters, and applies four-stage post-training, raw comparisons against Qwen3.5-4B cannot isolate architectural memory effects from parameter capacity or post-training gains. To enable rigorous single-factor attribution in controlled studies, the repository provides deterministic model builders (\texttt{build\_ablation\_model}) spanning four structural baselines: (i) \texttt{source\_full\_attention} (retaining full attention under identical post-training), (ii) \texttt{gdn\_swa\_no\_rma} (GDN + $\mathrm{SWA}_{1024}$ without RMA), (iii) \texttt{gdn\_swa\_param\_matched}, which attaches a zero-initialized parallel SwiGLU sidecar (\texttt{ParameterMatchedSidecarMLP}) to each of the eight SWA layers so total model parameters match \texttt{edgerock\_full} to the exact integer ($+372{,}310{,}272$ parameters) while adding zero bytes of persistent KV cache, and (iv) a $3\times 4$ factorial grid crossing writer parameterizations (\texttt{swiglu}, \texttt{identity}, \texttt{shared\_swa\_kv}) with admission policies (\texttt{learned}, \texttt{recency}, \texttt{random}, \texttt{heuristic\_norm}).
+
+\section{Rock Memory Anchors: Formulation, Theoretical Properties, and Extensions}
 \label{sec:memory-algorithm}
 
-At each token, RMA reads the committed anchor bank and produces a candidate record from the same causal input. At each block boundary, admission selects records from the bank and the new candidates; the updated bank becomes readable in the next block. Local attention covers recent tokens while candidates accumulate. Algorithm~\ref{alg:anchor-update} in Appendix~\ref{sec:streaming-execution} gives the complete per-token procedure.
+At each token $t$, RMA reads the committed bank $\mathcal M_{b(t)}$ and simultaneously generates a candidate KV record and four group-level priority scores from the current causal state. At block boundaries ($t+1\equiv 0\pmod C$), top-$K$ selection updates the bank for block $b(t)+1$. While candidates await commitment in $\mathcal C_t$, intra-block token interactions are resolved exactly by the $W=1{,}024$ local attention window ($W\ge C$). Algorithm~\ref{alg:anchor-update} in Appendix~\ref{sec:streaming-execution} provides the complete step-by-step causal procedure.
 
-\subsection{Independent memory writer}
+\subsection{Decoupled Residual Memory Writer}
 \label{sec:write}
 
-Let $u_t=\mathrm{Norm}_{\mathrm{mem}}(h_t)\in\mathbb R^D$, with $D=2{,}560$. An independent residual writer with a SwiGLU-style gated projection~\cite{glu} constructs a storage representation:
+Let $u_t=\mathrm{Norm}_{\mathrm{mem}}(h_t)\in\mathbb R^D$ ($D=2{,}560$). Rather than copying SWA keys and values—which are optimized for short-range relative-position matching—an independent residual SwiGLU writer~\cite{glu} synthesizes a storage-specialized hidden representation:
 \begin{equation}
-w_t = u_t+W_{\mathrm{down}}\!\left[\mathrm{SiLU}(W_{\mathrm{gate}}u_t)\odot W_{\mathrm{up}}u_t\right].
+w_t = u_t+W_{\mathrm{down}}\!\left[\mathrm{SiLU}(W_{\mathrm{gate}}u_t)\odot W_{\mathrm{up}}u_t\right],
+\label{eq:writer}
 \end{equation}
-RMA KV projections use the writer output $w_t$; query projections use $u_t$. The writer has an intermediate width of 2,560~\cite{yanchorcode,yanchorconfig}.
+where $W_{\mathrm{gate}},W_{\mathrm{up}},W_{\mathrm{down}}\in\mathbb R^{D\times D}$ are bias-free projections~\cite{yanchorcode,yanchorconfig}. RMA key and value projections consume $w_t$, whereas RMA query and gate projections consume $u_t$, decoupling write-time encoding from read-time addressing.
 
-\subsection{Causal admission in four independent KV groups}
+\subsection{Group-Wise Causal Admission and Blockwise Top-$K$ Commits}
 
-A small network assigns a retention priority to each KV group:
+A bias-free two-layer bottleneck network ($2560\to 256\to 4$) assigns an FP32 retention priority to each of the $G=4$ KV groups from the causal representation $u_t$:
 \begin{equation}
 a_t = W_{a,2}\,\mathrm{SiLU}(W_{a,1}u_t),\qquad a_t\in\mathbb R^4.
+\label{eq:scorer}
 \end{equation}
-Bias-free projections of size $2560\!\rightarrow\!256\!\rightarrow\!4$ compute FP32 scores from the current causal context~\cite{yanchorcode,yanchorconfig}. Each group independently retains its highest-scoring records; source positions may overlap across groups.
+Each KV group selects its retained records independently, allowing distinct groups to specialize in different semantic cues or co-retain the same high-value source position.
 
-\subsection{Blockwise commits and causal visibility}
-
-Every 256 tokens, the committed bank and new candidates compete for 1,024 slots per KV group.
-
-For block $\mathcal B_b=\{bC,\ldots,(b+1)C-1\}$, group $g$, capacity $K=1024$ and block size $C=256$,
+For logical block $\mathcal B_b=\{bC,\ldots,(b+1)C-1\}$ ($C=256$) and group $g\in\{1,\ldots,4\}$ with bank capacity $K=1{,}024$, let
 \begin{align}
-\mathcal C_{b,g}&=\{(k_{t,g},v_{t,g},a_{t,g},t):t\in\mathcal B_b\},\\
-\mathcal M_{b+1,g}&=\operatorname{TopK}_{a_g}(\mathcal M_{b,g}\cup\mathcal C_{b,g};K).
+\mathcal C_{b,g} &= \{(k_{t,g},v_{t,g},a_{t,g},t):t\in\mathcal B_b\},\\
+\mathcal M_{b+1,g} &= \operatorname{TopK}_{a_g}\!\bigl(\mathcal M_{b,g}\cup\mathcal C_{b,g};K\bigr),\qquad \mathcal M_{0,g}=\varnothing.
+\label{eq:commit-update}
 \end{align}
-During block $b$, queries read $\mathcal M_{b,g}$; selected candidates become readable in block $b+1$. The 1,024-position local window covers current-block interactions while the 256-token candidate buffer fills. Each update inspects at most $K+C=1280$ records per group and then reuses the candidate buffer.
+All queries within block $b$ attend exclusively to $\mathcal M_{b,g}$; surviving candidates from $\mathcal C_{b,g}$ become readable at the start of block $b+1$. Each boundary commit inspects at most $K+C=1{,}280$ records per group and resets the $256$-slot pending buffer. Defining $\operatorname{TopK}_{a_g}(A;K)$ to sort records by descending FP32 score $a_{t,g}$ with deterministic tie-breaking in favor of smaller causal index $t$ establishes two exact structural properties.
 
-The operator $\operatorname{TopK}(A;K)$ retains up to $K$ records, ordered by descending score and then earlier causal position. With fixed write-time scores, the committed bank satisfies the exact history invariant
+\begin{proposition}[Global History Top-$K$ Invariant and Associativity]
+\label{prop:topk-invariant}
+Under fixed write-time scores $a_{t,g}$ and deterministic earlier-position tie-breaking, the binary merge operator $(A,B)\mapsto\operatorname{TopK}_{a_g}(A\cup B;K)$ is associative, and for every block $b\ge 1$ the incrementally maintained bank satisfies
 \begin{equation}
 \mathcal M_{b,g}=\operatorname{TopK}_{a_g}\!\left(\bigcup_{r=0}^{b-1}\mathcal C_{r,g};K\right),
 \qquad \mathcal M_{0,g}=\varnothing.
 \label{eq:history-topk}
 \end{equation}
-Every discarded record already has at least $K$ records ahead of it, so later candidates cannot bring it into the global top $K$. The update therefore maintains the highest-priority records from all completed blocks using bounded storage. Capacity limits record count, not retention age: a record remains directly addressable until displaced by admission.
+\end{proposition}
+\begin{proof}[Proof sketch]
+Under the strict total order $\succ$ induced by $(a_{t,g}, -t)$, any element discarded from $A$ during $\operatorname{TopK}(A;K)$ is strictly dominated by at least $K$ elements in $A$, and therefore by at least $K$ elements in $A\cup B$ for any $B$. Hence $\operatorname{TopK}(\operatorname{TopK}(A;K)\cup B;K)=\operatorname{TopK}(A\cup B;K)$, yielding associativity and, by induction over $r=0,\ldots,b-1$, Equation~\ref{eq:history-topk}.
+\end{proof}
 
-\Needspace{10\baselineskip}
-\subsection{Query-dependent retrieval from the anchor bank}
+Associativity enables sequence prefill to compute all block-boundary banks $\mathcal M_{1,g},\ldots,\mathcal M_{B,g}$ in $O(\log B)$ parallel tree depth (\texttt{exclusive\_prefix\_topk}) while selectively materializing writer KV projections only for token positions that either survive at least one boundary commit or remain in the final incomplete block.
+
+\begin{proposition}[Monotone Non-Decreasing Commit Threshold]
+\label{prop:threshold-monotonicity}
+Once group $g$'s bank reaches capacity ($|\mathcal M_{b,g}|=K$, i.e., for all $b\ge K/C=4$), let $\tau_{b,g}=\min_{(k,v,a,t)\in\mathcal M_{b,g}} a$ denote its retention threshold. Under fixed write-time scores, $\tau_{b+1,g}\ge \tau_{b,g}$ for all $b\ge K/C$.
+\end{proposition}
+
+\begin{remark}[Boundary of threshold monotonicity]
+Proposition~\ref{prop:threshold-monotonicity} establishes \emph{non-strict} monotonicity ($\tau_{b+1,g}\ge\tau_{b,g}$), not inevitable late-context freezeout. While classical order-statistics yield a $K/t$ admission probability at step $t\ge K$ when scores are continuous and i.i.d., neural admission scores $a_{t,g}$ are non-stationary functions of causal context and can shift upward on novel task segments. Conversely, repetitive high-salience distractors can inflate $\tau_{b,g}$ and crowd out lower-scoring premises, motivating empirical tracking of $\tau_{b,g}$, block entry rates, and anchor age distributions (Section~\ref{sec:diagnostic}).
+\end{remark}
+
+\subsection{Query-Conditioned Retrieval, Null-Slot Dilution, and Signed Gating}
 \label{sec:read}
 
-A later query can address any retained record, including one whose source position has left the local window. Each module uses 16 query heads over four KV groups~\cite{gqa}, with head dimension $d=256$. Queries and keys use learned RMS normalization~\cite{rmsnorm,yanchorcode,yanchorconfig}:
+Each RMA module employs grouped-query attention~\cite{gqa} with $H=16$ query heads sharing $G=4$ KV groups ($4$ heads per group) and head dimension $d=256$. Queries and keys apply learned per-coordinate RMS normalization~\cite{rmsnorm}:
 \begin{equation}
-\operatorname{RMS}_{\gamma}(x)=\frac{\gamma\odot x}{\sqrt{d^{-1}\sum_{i=1}^{d}x_i^2+10^{-6}}}.
+\operatorname{RMS}_{\gamma}(x)=\frac{\gamma\odot x}{\sqrt{d^{-1}\sum_{i=1}^{d}x_i^2+10^{-6}}},
 \end{equation}
-The query reads the current representation $u_t$; keys and values store the writer representation $w_t$:
+with separate module-shared gains $\gamma_Q=1+\omega_Q$ and $\gamma_K=1+\omega_K$. Queries project from $u_t$, whereas keys and values project from the writer output $w_t$:
 \begin{align}
-\bar q_{t,h}&=\operatorname{RMS}_{\gamma_Q}(W_{Q,h}u_t),
-&q_{t,h}&=R(\mathbf p_t)\bar q_{t,h},\\
-k_{t,g}&=R(\mathbf p_t)\operatorname{RMS}_{\gamma_K}(W_{K,g}w_t),
-&v_{t,g}&=W_{V,g}w_t.
+\bar q_{t,h} &= \operatorname{RMS}_{\gamma_Q}(W_{Q,h}u_t),
+& q_{t,h} &= R(\mathbf p_t)\bar q_{t,h},\\
+k_{t,g} &= R(\mathbf p_t)\operatorname{RMS}_{\gamma_K}(W_{K,g}w_t),
+& v_{t,g} &= W_{V,g}w_t,
 \label{eq:memory-qkv}
 \end{align}
-Each projection $W_{Q,h},W_{K,g},W_{V,g}\in\mathbb R^{d\times D}$. Query and key gains are separate and shared across heads or groups within a module, with effective gain $\gamma=1+\omega$. The partial rotary transform~\cite{roformer} $R(\mathbf p_t)$ rotates 64 of 256 coordinates with base $10^7$; values are stored without this transform or Q/K normalization. Text-only input uses $\mathbf p_t=(t,t,t)$, while multimodal input uses the backbone's spatial and temporal coordinates (Appendix~\ref{sec:streaming-execution}).
+where $W_{Q,h},W_{K,g},W_{V,g}\in\mathbb R^{d\times D}$. Partial rotary embedding $R(\mathbf p_t)$~\cite{roformer} rotates $64$ of the $256$ coordinates with base $\theta=10^7$; values bypass normalization and rotation.
 
-For head $h$, assigned to KV group $g(h)$, let $\mathcal I_{b,g}$ index the records in $\mathcal M_{b,g}$ and define $\ell_{tj,h}=q_{t,h}^{\top}k_{j,g(h)}/\sqrt d$. With $b=b(t)$, the committed-bank read is
+For query head $h$ mapped to group $g(h)$, let $\mathcal I_{b,g}$ index valid records in $\mathcal M_{b,g}$ ($n_{b,g}=|\mathcal I_{b,g}|\le K$) and let $\ell_{tj,h}=q_{t,h}^{\top}k_{j,g(h)}/\sqrt d$. Augmenting the bank with a fixed null entry of logit $\ell_0=0$ and value $\mathbf 0$ yields the pre-gate read vector ($b=b(t)$):
 \begin{equation}
 e_{t,h}=\sum_{j\in\mathcal I_{b,g(h)}}
 \frac{\exp(\ell_{tj,h})}
 {1+\sum_{i\in\mathcal I_{b,g(h)}}\exp(\ell_{ti,h})}\,v_{j,g(h)}.
+\label{eq:committed-read}
 \end{equation}
-Each head reads at most 1,024 records. Query heads share each group's KV bank but compute distinct attention weights.
-
-\paragraph{Retrieval content and strength.}
-The null item has zero logit and value. Its attention mass is $\alpha_{0,t,h}=(1+Z_{t,h})^{-1}$, with $Z_{t,h}=\sum_{j\in\mathcal I_{b,g(h)}}\exp(\ell_{tj,h})$. For a nonempty bank, the read factors into
+Letting $Z_{t,h}=\sum_{j\in\mathcal I_{b,g(h)}}\exp(\ell_{tj,h})$ and $\alpha_{0,t,h}=(1+Z_{t,h})^{-1}$, any non-empty bank read factors into
 \begin{equation}
 e_{t,h}=(1-\alpha_{0,t,h})\,\bar v_{t,h},
 \qquad
 \bar v_{t,h}=\sum_{j\in\mathcal I_{b,g(h)}}
-\frac{\exp(\ell_{tj,h})}{Z_{t,h}}\,v_{j,g(h)}.
+\frac{\exp(\ell_{tj,h})}{Z_{t,h}}\,v_{j,g(h)},
 \label{eq:retrieval-factorization}
 \end{equation}
-The query determines both the retrieved content $\bar v_{t,h}$ and the total mass assigned to memory. The read lies in the convex hull of the stored values and zero; an empty bank returns exactly zero.
-
-\subsection{Query-conditioned memory output}
-The output gate acts on each retrieved head:
+returning $\mathbf 0$ identically when $\mathcal I_{b,g(h)}=\varnothing$. A query-conditioned signed output gate then scales each head prior to output projection $W_O\in\mathbb R^{D\times 16d}$:
 \begin{align}
-g_{t,h}&=\tanh(s_h)\,2\sigma\!\left(\frac{\bar q_{t,h}^{\top}b_h}{\sqrt d}+c_h\right),\\
-\mathrm{RMA}(h_t,\mathcal M_{b(t)})&=W_O\,\operatorname{concat}_{h}\!\left(g_{t,h}e_{t,h}\right).
+g_{t,h} &= \tanh(s_h)\,2\sigma\!\left(\frac{\bar q_{t,h}^{\top}b_h}{\sqrt d}+c_h\right)\in(-2,2),\\
+\mathrm{RMA}(h_t,\mathcal M_{b(t)}) &= W_O\,\operatorname{concat}_{h=1}^{16}\!\left(g_{t,h}e_{t,h}\right),
+\label{eq:signed-gate}
 \end{align}
-Here $\bar q$ is the normalized query before rotary encoding; $s_h,c_h\in\mathbb R$, $b_h\in\mathbb R^d$, and $W_O\in\mathbb R^{D\times16d}$ are learned parameters. The gate is a signed multiplier in $(-2,2)$. Its sign comes from the learned scale $\tanh(s_h)$; the query-conditioned sigmoid modulates its magnitude.
+where $\bar q_{t,h}$ is the pre-rotary normalized query and $s_h,c_h\in\mathbb R$, $b_h\in\mathbb R^d$ are learned per-head parameters.
 
-Admission determines which records are available, retrieval determines their content and attention mass, and the signed gate controls their contribution to the residual stream.
+\begin{proposition}[Full-Bank Null-Slot Mass Dilution]
+\label{prop:null-dilution}
+Under the fixed zero null logit $\ell_0=0$ with $n=n_{b,g(h)}\ge 1$ valid anchors, the null-slot attention mass is $\alpha_{0,t,h}=(1+\sum_{i=1}^{n}e^{\ell_{ti,h}})^{-1}$. If all memory logits equal $c$, then $\alpha_{0,t,h}=(1+ne^c)^{-1}$; in particular, at $n=1{,}024$ and $c=0$, $\alpha_{0,t,h}=1/1025\approx 0.0976\%$. Achieving $\alpha_{0,t,h}\ge p\in(0,1)$ under uniform logits requires
+\begin{equation}
+c \le \log\frac{1-p}{pn},
+\label{eq:null-bound}
+\end{equation}
+corresponding at $n=1{,}024$ to $c\le -6.931$ for $p=0.5$ and $c\le -9.129$ for $p=0.9$ (more generally, $\sum_{i=1}^{n}e^{\ell_{ti,h}}\le (1-p)/p$).
+\end{proposition}
 
-\paragraph{Relation to other retained-memory designs.}
-Several designs also keep a small set of key--value records next to a compressed or local history. AnLLM trains a model to summarize each text segment into an anchor token and keep only those tokens' keys and values~\cite{anllm}; its anchors still accumulate as the sequence grows. HOLA adds to a linear-attention model a bounded cache of recurrent keys and values ranked by a fixed, parameter-free priority~\cite{hola}, and LTE learns per-head scores that decide which tokens to retain as they leave a sliding window~\cite{lte}. RMA differs in three ways: an independent writer produces dedicated records rather than copying existing keys and values; a causal scorer admits them into a fixed-size bank through per-group top-$K$ commits every 256 tokens; and a separately normalized, gated read integrates them alongside local attention in a converted reasoning model.
+\begin{remark}[Distinguishing softmax dilution from residual noise]
+Proposition~\ref{prop:null-dilution} proves that a constant $\ell_0=0$ sink cannot by itself enforce high abstention mass $\alpha_{0,t,h}$ as $n$ grows from $1$ to $1{,}024$ unless query--key dot products become strongly negative. However, $\alpha_{0,t,h}\ll 1$ does \emph{not} imply that irrelevant bank reads corrupt the residual stream: diffuse weights over orthogonal value vectors cancel in $\bar v_{t,h}$, and the external multiplicative gate $g_{t,h}$ in Equation~\ref{eq:signed-gate} can attenuate $\|g_{t,h}e_{t,h}\|_2$ independently of $\alpha_{0,t,h}$. Evaluating abstention calibration therefore requires jointly measuring $\alpha_{0,t,h}$, post-gate norms $\|g_{t,h}e_{t,h}\|_2$, and unanswerable-query hallucination rates.
+\end{remark}
 
-\section{What stays constant as context grows?}
+\subsection{Architectural Extensions in the Open-Source Runtime}
+\label{sec:rma-extensions}
+
+While the released EdgeRock-4B checkpoint uses the baseline configuration above (all experimental flags disabled by default to preserve checkpoint equivalence and Hopper kernel hashes), the open-source runtime implements four modular extensions—validated in reduced-scale tests and detailed mathematically in Appendix~\ref{app:extensions}—to address specific theoretical bottlenecks identified in Propositions~\ref{prop:threshold-monotonicity}--\ref{prop:null-dilution}:
+\begin{itemize}
+\item \textbf{Capacity-aware learnable null logit:} Replacing $\ell_0=0$ for $n_g>0$ with $\ell_{0,h}(n_g)=\log n_g + b_h^{\mathrm{null}}$ ($b_h^{\mathrm{null}}\in\mathbb R$ per head; $\ell_{0,h}(0)=0$), implemented in both PyTorch and Triton Flash-decoding kernels (\texttt{\_indexed\_forward}, \texttt{\_read\_reduce}), stabilizes uniform zero-logit abstention mass at $\alpha_{0,h}=\sigma(b_h^{\mathrm{null}})$ independently of bank occupancy $n_g$.
+\item \textbf{Quota, recency-biased, and feedback-driven retention:} To mitigate threshold crowding without increasing $K$, the Torch reference path supports (i) an associative static slot split $K=K_{\mathrm{long}}+K_{\mathrm{recent}}$ (\texttt{select\_quota\_topk}) with exact position deduplication and bidirectional slot backfill, (ii) a prefix-scan-invariant linear position bias $\tilde a_t = a_t + \lambda_{\mathrm{age}}t$ (where query step cancels in pairwise comparisons), (iii) blockwise causal EMA read-feedback rescoring, and (iv) block-end contextualized scoring over completed $C$-token blocks.
+\item \textbf{Iso-budget heterogeneous layer capacities:} Under a fixed 8-layer KV budget $\sum_{l=1}^{8}(W_l+K_l+C_l)=18{,}432$ slots ($72.00\,\mathrm{MiB}$), \texttt{make\_capacity\_schedule} supports trading shallow local windows against deep anchor banks (e.g., $(W_l,K_l)=(1536,512)$ in early layers and $(512,1536)$ in late layers while maintaining $\sum_l W_l=\sum_l K_l=8{,}192$ and $W_l\ge C_l$).
+\item \textbf{Conditional two-hop retrieval:} For relational chaining over already-retained anchors, each layer optionally updates the \emph{unrotated} query via a rank-$256$ bottleneck $\bar q_{t,h}^{(2)}=\operatorname{RMS}_{\gamma_{Q2}}(\bar q_{t,h}+\eta_h\Delta\bar q_{t,h}(r_t^{(1)}))$, re-applies $R(\mathbf p_t)$, executes a second full-bank read $r_t^{(2)}$, and forms $r_t=r_t^{(1)}+\gamma_h r_t^{(2)}$ ($\gamma_h$ zero-initialized) while committing candidates only once per token.
+\end{itemize}
+
+\subsection{Relation to Prior Bounded- and Retained-Memory Architectures}
+
+Prior work has explored augmenting local or linear-complexity backbones with selective KV caches. AnLLM compresses text segments into learned anchor tokens~\cite{anllm}, but its anchor count still grows linearly with sequence length. HOLA pairs linear attention with a bounded recurrent KV cache governed by a fixed, parameter-free priority rule~\cite{hola}; Artificial Hippocampus Networks (AHN) distill sliding-window history into compact memory modules~\cite{ahn}; and LTE learns per-head eviction scores as tokens exit a local window~\cite{lte}. Training-free eviction methods such as StreamingLLM~\cite{streamingllm}, $\mathrm{H_2O}$~\cite{h2o}, and SnapKV~\cite{snapkv} prune standard Transformer KV caches at inference time. RMA differs along three axes: (i) a dedicated $157.3\mathrm{M}$-parameter residual SwiGLU writer synthesizes storage-specific KV representations decoupled from SWA keys and values; (ii) group-wise causal priority scoring with associative $256$-token block commits enforces an exact global top-$K$ invariant within a strictly constant $72.00\,\mathrm{MiB}$ attention-KV budget; and (iii) separate query/key normalization, occupancy-aware null-slot semantics, and query-conditioned signed gating integrate retrieved anchors into a staged reasoning-converted multimodal model.
+
+\section{Complexity Analysis, Multi-Tier Memory Accounting, and Serving State}
 \label{sec:complexity}
 
-Fixed-size recurrent state, the local window, and anchor banks bound both stored history and per-token history access.
+\subsection{Asymptotic Space and Time Complexity}
 
-\subsection{Memory that does not grow with sequence length}
-
-For prompt length $P$ and generated length $N$, hold model dimensions, layer counts, precision, local window $W$, memory capacity $K$ and block size $C$ fixed. Storage counts fixed-width tensor elements and metadata words. The complete persistent history allocation is
+Fix model dimensions $(D,H,G,d)$, layer counts, numerical precision, window size $W$, bank capacity $K$, and commit block size $C$. Across prompt length $P$ and generation length $N$, the persistent per-sequence state allocation decomposes as
 \begin{equation}
 S_{\mathrm{history}}=S_{\mathrm{GDN}}+S_{\mathrm{SWA}}+S_{\mathrm{committed}}+S_{\mathrm{candidates}}+S_{\mathrm{metadata}}.
+\label{eq:state-sum}
 \end{equation}
-Recurrent matrices, the local ring, committed anchor banks, pending candidates, scores and indices all have bounded capacity. The history allocation is consequently $O(1)$ in $P+N$ for each sequence.
+Because every term in Equation~\ref{eq:state-sum} has static tensor dimensions independent of $P$ and $N$, persistent history storage per sequence is strictly $O(1)$ in $P+N$. During autoregressive decoding, each generated token updates fixed-size GDN states, attends to at most $W$ local positions and $K$ committed anchors per KV group, executes fixed-width dense projections ($c_{\mathrm{fixed}}$), and once every $C$ tokens selects the top $K$ of $K+C$ records per group:
+\begin{equation}
+T_{\mathrm{decode}}(N)=O(Nc_{\mathrm{fixed}})+O\!\left(N(W+K)\right)
++O\!\left(\left\lceil\frac{N}{C}\right\rceil(K+C)\log(K+C)\right)=O(N).
+\label{eq:decode-work}
+\end{equation}
+Combined with streamed chunked prefill of bounded chunk width (default $1{,}024$ tokens in the portable backend; $16{,}384$ token budget in the CUDA runtime), end-to-end sequence processing requires $O(P+N)$ arithmetic work, eliminating the $O(PN+N^2)$ decode time and $O(P+N)$ KV space of full attention. We emphasize the exact scope of this bound: $O(1)$ space applies to \emph{per-sequence persistent continuation state}; full-sequence unchunked prefill activations, backpropagation computation graphs during training, output token buffers, and multi-prefix snapshot stores scale with their respective chunk, sequence, or cache budgets.
 
+\subsection{Four-Tier Persistent State and Device Memory Ledger}
+
+To prevent ambiguity between architectural KV bounds and physical GPU footprints, we distinguish four nested memory accounting tiers (verified programmatically via \texttt{run.py audit}). Each SWA or RMA slot across $G=4$ KV groups and $d=256$ in BF16 ($2$ bytes) occupies $2\times 4\times 256\times 2 = 4{,}096\,\mathrm{bytes}=4\,\mathrm{KiB}$ per layer:
 \begin{align}
-S_{\mathrm{committed}}&=2\times8\times4\times1024\times256\times2\ \mathrm{bytes}=32\ \mathrm{MiB},\\
-S_{\mathrm{candidates}}&=2\times8\times4\times256\times256\times2\ \mathrm{bytes}=8\ \mathrm{MiB}.
+S_{\mathrm{committed}} &= 8\times 1{,}024\times 4\,\mathrm{KiB} = 33{,}554{,}432\,\mathrm{B} = 32.00\,\mathrm{MiB},\\
+S_{\mathrm{candidates}} &= 8\times 256\times 4\,\mathrm{KiB} = 8{,}388{,}608\,\mathrm{B} = 8.00\,\mathrm{MiB}.
 \end{align}
-The factors count keys and values, modules, KV groups, records, head width and two-byte BF16 elements. RMA uses \textbf{40 MiB of KV per sequence}. A window of 1,024 positions adds at most 32\,MiB, giving \textbf{72\,MiB of attention KV per sequence}. With the same eight attention layers, four KV heads, head width, and BF16 precision, a 256K-token full-attention cache requires $32\,\mathrm{KiB}\times262{,}144=8$\,GiB. The attention KV reduction is $1-72/8192\approx\mathbf{99.1\%}$. Table~\ref{tab:state-budget} also accounts for recurrent state and auxiliary history tensors.
+Adding $W=1{,}024$ local window slots ($32.00\,\mathrm{MiB}$) yields a \textbf{Tier-1 configured attention-KV upper bound} of $75{,}497{,}472\,\mathrm{B}=\mathbf{72.00\,\mathrm{MiB}}$ per sequence. Against an equivalent eight-layer full-attention BF16 cache at $256\mathrm{K}=262{,}144$ tokens ($8\times 262{,}144\times 4\,\mathrm{KiB}=8\,\mathrm{GiB}$), this represents an attention-KV reduction of $1-72/8192\approx\mathbf{99.1\%}$.
+
+During single-token decoding, the SWA ring caches $W-1=1{,}023$ preceding positions while the current token's KV is supplied directly by the decoder, giving a \textbf{Tier-2 decode-step attention-KV payload} of $75{,}464{,}704\,\mathrm{B}=\mathbf{71.97\,\mathrm{MiB}}$ ($75{,}472{,}888\,\mathrm{B}$ including the $8\times 1{,}023$-byte boolean ring mask). Combining Tier-2 KV with the 24 GDN recurrent matrices ($24\times 32\times 128\times 128\times 2\,\mathrm{B}=24.00\,\mathrm{MiB}$ under 16-bit storage), 24 GDN convolution states ($24\times 8{,}192\times 4\times 2\,\mathrm{B}=1.50\,\mathrm{MiB}$), and RMA/ring metadata ($303{,}288\,\mathrm{B}\approx 0.29\,\mathrm{MiB}$) yields a \textbf{Tier-3 complete persistent history} of $102{,}506{,}680\,\mathrm{B}=\mathbf{97.76\,\mathrm{MiB}}$ per sequence (Table~\ref{tab:state-budget}). Under 32-bit GDN recurrent-state storage—used in the portable \texttt{torch} backend, historical $B=1$ report runs, and external vLLM/SGLang adapters (\texttt{-\/-mamba-ssm-cache-dtype float32})—the 24 GDN matrices occupy $48.00\,\mathrm{MiB}$, increasing Tier-3 persistent history to $\mathbf{121.76\,\mathrm{MiB}}$ per sequence. Finally, \textbf{Tier-4 physical device memory} (\texttt{allocated\_gib} / \texttt{reserved\_gib}) additionally encompasses unquantized BF16 model weights ($\approx 8.91\,\mathrm{GiB}$), CUDA Graph pools, workspace temporaries, and allocator caching blocks.
+
 \begin{table}[!htbp]
 \centering\small
-\caption{Persistent history per sequence. Every entry is fixed in size, independent of context length.}
+\caption{Exact Tier-3 persistent history ledger per sequence in the 16-bit recurrent-state CUDA runtime ($1\,\mathrm{MiB}=2^{20}\,\mathrm{B}$). Historical batch-$>1$ runs stored GDN matrices in FP16; the released native CUDA runtime stores GDN matrices in BF16 (\texttt{bf16\_non\_anchor}) at all batch sizes with identical byte footprint ($24.00\,\mathrm{MiB}$) and FP32 state updates.}
 \label{tab:state-budget}
-\begin{tabularx}{\linewidth}{@{}Ylrr@{}}
+\begin{tabularx}{\linewidth}{@{}Ylrrr@{}}
 \toprule
-Component & Storage type & MiB per sequence & Share of total\\
+Persistent state component & Storage dtype & Exact bytes & MiB / seq & Share\\
 \midrule
-\textbf{Attention KV} &  & \textbf{71.97} & \textbf{73.6\%}\\
-\quad Local window (1,023 preceding positions) & BF16 & 31.97 & 32.7\%\\
-\quad \textbf{RMA} & BF16 & \textbf{40.00} & \textbf{40.9\%}\\
-\qquad Committed anchors &  & 32.00 & 32.7\%\\
-\qquad Pending candidates &  & 8.00 & 8.2\%\\
+\textbf{Decode-step attention KV (Tier 2)} &  & \textbf{75,464,704} & \textbf{71.97} & \textbf{73.6\%}\\
+\quad Local SWA ring ($W-1=1{,}023$ preceding slots) & BF16 & 33,521,664 & 31.97 & 32.7\%\\
+\quad \textbf{RMA banks (8 layers, $G=4, d=256$)} & BF16 & \textbf{41,943,040} & \textbf{40.00} & \textbf{40.9\%}\\
+\qquad Committed anchors ($K=1{,}024$ / group) & BF16 & 33,554,432 & 32.00 & 32.7\%\\
+\qquad Pending candidates ($C=256$ / group) & BF16 & 8,388,608 & 8.00 & 8.2\%\\
 \addlinespace[3pt]
-\textbf{Recurrent state} &  & \textbf{25.50} & \textbf{26.1\%}\\
-\quad Recurrent matrices & FP16 & 24.00 & 24.6\%\\
-\quad Convolution state & BF16 & 1.50 & 1.5\%\\
+\textbf{GDN linear-attention state (24 layers)} &  & \textbf{26,738,688} & \textbf{25.50} & \textbf{26.1\%}\\
+\quad Recurrent state matrices ($32\times 128\times 128$) & BF16 (hist.\ FP16) & 25,165,824 & 24.00 & 24.6\%\\
+\quad Causal \texttt{conv1d} state ($8{,}192\times 4$) & BF16 & 1,572,864 & 1.50 & 1.5\%\\
 \addlinespace[3pt]
-\textbf{Metadata} (scores, positions, validity, counters) &  & \textbf{0.29} & \textbf{0.3\%}\\
+\textbf{Selection \& ring metadata} (scores, positions, masks, counters) & FP32 / INT32 / INT64 & \textbf{303,288} & \textbf{0.29} & \textbf{0.3\%}\\
 \midrule
-\textbf{Total} &  & \textbf{97.76} & \textbf{100.0\%}\\
+\textbf{Total persistent history (Tier 3, 16-bit GDN)} &  & \textbf{102,506,680} & \textbf{97.76} & \textbf{100.0\%}\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\subsection{Work per generated token}
-Each token updates fixed recurrent states, reads at most $W$ local positions and $K$ anchors per group, and performs fixed-width projections and feed-forward computation, with fixed non-attention cost $c_{\mathrm{fixed}}$. A block commit selects from at most $K+C$ records. Using sorting as a conservative selection bound gives
+\subsection{Concurrent Slot Execution, Hybrid Prefix Snapshots, and Speculative State}
+\label{sec:serving-protocols}
+
+Because persistent history shapes are static, active memory scales linearly with concurrent request slots $B$ rather than token length $P+N$, allowing the native runtime to bind CUDA Graphs, packed projections, and physical SWA rings across fixed slot pools. At the same time, EdgeRock's three-part hybrid state imposes nontrivial correctness invariants on two standard serving optimizations—prefix caching and speculative decoding—which are disabled in the external vLLM and SGLang adapters and implemented as exact reference protocols in the native single-request serving stack (\texttt{runtime/serving/}; full specifications in Appendices~\ref{sec:streaming-execution} and~\ref{app:extensions}):
+
+\begin{enumerate}
+\item \textbf{Full-hybrid prefix snapshot caching:} Unlike paged full-attention caches where prefix blocks are immutable sub-arrays, resuming an EdgeRock prefix of length $t$ requires jointly restoring all 24 GDN recurrent/convolution states, all eight chronologically ordered SWA rings, all eight RMA committed banks and metadata, and final-token logits (or recomputing at least one token), keyed by a cryptographic digest over the \emph{entire} prefix token tuple, attention mask, positional encoding mode, precision contract, and tracked model parameter versions. When $t\equiv 0\pmod C$, all RMA pending buffers are empty ($\texttt{count}=0$) and can be omitted (\texttt{pending\_omitted=True}), saving $8.00\,\mathrm{MiB}$ per snapshot ($\approx 89.76\,\mathrm{MiB}$ per BF16 snapshot). Importantly, constant per-sequence state does \emph{not} make dense multi-point prefix caching free: storing a snapshot at every $256$-token boundary across a $128\mathrm{K}$ prefix would require $512\times 89.76\,\mathrm{MiB}\approx 45\,\mathrm{GiB}$, necessitating sparse stride or endpoint caching under explicit LRU byte caps.
+\item \textbf{Transactional speculative decoding:} Speculating $K_{\mathrm{draft}}$ tokens mutates GDN matrices, overwrites SWA ring entries, appends pending RMA candidates, and—whenever the draft crosses a $t\equiv 0\pmod C$ boundary—triggers irreversible top-$K$ eviction and sorting. Truncating a KV suffix or decrementing counters cannot invert these updates. Correct speculative execution therefore requires transactional state management: capturing a confirmed hybrid snapshot $\mathcal S_t$, verifying draft tokens causally on an isolated clone (honoring mid-draft block commits), applying exact greedy or residual rejection sampling~\cite{speculative_leviathan,speculative_chen} without rolling back PRNG state, and either fast-committing on full acceptance or restoring $\mathcal S_t$ and replaying accepted tokens. Net wall-clock speedup requires satisfying
 \begin{equation}
-T_{\mathrm{decode}}(N)=O(Nc_{\mathrm{fixed}})+O\!\left(N(W+K)\right)
-+O\!\left(\left\lceil\frac{N}{C}\right\rceil(K+C)\log(K+C)\right)=O(N).
+T_{\mathrm{draft}} + T_{\mathrm{verify}} + T_{\mathrm{snapshot/restore}} + T_{\mathrm{replay}}
+< \mathbb E[L_{\mathrm{emit}}]\,T_{\mathrm{ordinary/token}},
+\label{eq:speculative-speedup}
 \end{equation}
-Streamed, bounded-chunk prefill gives \textbf{$O(P+N)$ total stream-processing work}. Full attention requires $O(PN+N^2)$ attention work during decode and $O(P+N)$ history storage. Latent compression, cross-token compression, sparse reads, and hybrid layer ratios lower the constants in these terms but leave history storage linear in $P+N$; EdgeRock removes that dependence.
-
-\subsection{Inference cache and request concurrency}
-History storage grows with the number of concurrent requests $B$, not with their length. The optimized runtime implements these fixed shapes with CUDA Graphs, packed projections, fused updates, and physical sliding-window caches, and keeps each request's history in its own slot. Requests that repeat a prompt can share its prefill, but each continuation keeps its own state.
-
-Prefill chunks and resumed requests carry recurrent state, local KV, committed records, pending candidates, and positions together; Appendix~\ref{sec:streaming-execution} specifies continuation semantics.
+accounting explicitly for snapshot/replay overhead and $O(m\,S_{\mathrm{history}})$ workspace memory. Furthermore, although \texttt{config.json} inherits the metadata field \texttt{mtp\_num\_hidden\_layers = 1} from Qwen3.5, programmatic weight auditing (\texttt{audit\_speculative\_draft\_support}) confirms that the released EdgeRock-4B checkpoint ships no RMA-adapted multi-token prediction (\texttt{mtp.*}) weights, restricting speculation to external draft models or parameter-free $n$-gram lookup proposers.
+\end{enumerate}

@@ -51,6 +51,37 @@ The speed comparison below uses 4K input plus 2K output per request, BF16 weight
 
 The released implementation produced identical token hashes in all three timed repetitions at each batch. Cache bytes and peak allocation did not increase. These measurements document the performance cost of the attention correction; they are Runtime qualification results and do not replace the frozen report tables or the separate BF16 paper rerun. They are output TPS, not decode-only rates. Acceptance run `edgerock-bf16-runtime-acceptance-20261018-v17`, artifact hashes, and exact measurements are recorded in [SOURCE.json](../runtime/optimizations/SOURCE.json).
 
+## Hopper H100 SXM re-acceptance (2026-12-02)
+
+On one `NVIDIA H100 80GB HBM3` (SM `9.0`, Runpod `US-CA-2`), with `PyTorch 2.8.0+cu128`, `CUDA 12.8`, `cuDNN 91002`, `Triton 3.4.0`, `flash_attn 2.8.3`, `causal_conv1d 1.6.2.post1`, `tilelang 0.1.9`, and `fla-core 0.5.1`, the released runtime (`inference_kernels.py` SHA-256 `5329d864b0c3683214ec997d39d34ca711ee74c256211336628a73049be90fc2`, 8/8 frozen `runtime/optimizations/*.py` SHA-256 unchanged) passed independent Hopper re-acceptance (`hw-acceptance-20261201`, recorded under `hopper_reacceptance_2026_12_01` in [SOURCE.json](../runtime/optimizations/SOURCE.json)). These measurements complement, and do not replace, the `2026-10-18` H800 qualification above or the historical report tables below.
+
+### Independent-prefill fixed-length benchmarks and constant-memory check
+
+All runs below use `--backend cuda --profile fast`, unquantized BF16 weights/KV, `bf16_non_anchor` recurrent storage, FP32 GDN state updates, and independent prompts (`k=1`):
+
+| Batch | Workload | Output TPS (3 trials) | Median output TPS | Decode TPS (median run) | Peak allocated GiB | Peak reserved GiB | Notes / 2-process SHA-256 |
+| ---: | :--- | --- | ---: | ---: | ---: | ---: | --- |
+| 1 | `4K + 2K` | `201.871 / 205.864 / 205.040` | `205.040` | `207.411` | `14.270` | `14.438` | `4096+512` repeat SHA-256 `6214d6d23b854ab25458a3418ef056d6d626981a18ac465420e18257a5ffbfb9` matched |
+| 512 | `4K + 2K` | `8029.830 / 8022.867 / 8026.025` | `8,026.025` | `12,218.44` (median decode `12,216.63`) | `63.578` | `66.230` | `shared_bf16_weight_bytes = 5,317,853,184` (`4.95 GiB`, `216` bitwise checks); `1024+256` (`131,072` tokens) repeat SHA-256 `528d116e0ba91169cdf6a01139d58a5d135461842fcf31ebabea152acca659bd` matched |
+| 1 | `128K + 4K` | `180.970` (single run) | `180.970` | `208.540` | `16.000` | `16.529` | `TTFT = 2.997 s` (`O(1)` memory verified at 128K prefill) |
+
+Additionally, `B=32` dynamic-refill generation (`64` logical prompts, `committed=64`, `refilled=32`) achieved `1,548.28` decode tokens/s at `18.314 GiB` peak allocated (`18.889 GiB` peak reserved).
+
+### Workload-mode measurements (`--workload-mode`, `B=8`, `2K` prefill, `512` cap)
+
+| Workload mode | `k` | Unique prompts | Unique prefill tokens | Generated tokens | Refilled attempts | Decode tok/s | End-to-end output tok/s | Peak alloc / res (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fixed_shared` | 8 | 1 | 2,048 | 4,096 | 0 | `1,167.00` | `1,139.00` | `14.40 / 14.59` |
+| `unique_prompts` | 1 | 8 | 16,384 | 4,096 | 0 | `1,171.77` | `1,065.05` | `16.68 / 16.96` |
+| `natural_stop` | 1 | 8 | 16,384 | 1,941 | 0 | `429.14` | `399.25` | `16.68 / 16.96` |
+| `mixed_length` | 1 | 16 | 20,474 | 3,576 | 8 | `514.24` | `335.97` | `16.68 / 16.96` |
+
+### Single-request (`B=1`) prefix cache, speculative decoding, and Triton kernel checks
+
+- **Prefix snapshot cache**: Multi-turn evaluation recorded `prefix_cache_hits = 3` across 4 growing turns (`15.51 GiB` peak allocated) with verbatim reply parity on repeated prefixes. On HTTP/SSE (`1,632` prompt tokens, `145` completion tokens), cache hit reduced wall-clock time from `6.1043 s` to `4.8438 s` (`1.26×` speedup; SSE `4.4543 s` with complete `[DONE]`, identical reply containing `391`).
+- **Transactional $n$-gram speculative decoding (`--speculative-draft-k 3 --speculative-measure-baseline`)**: On the short prompt `Compute 17 × 23.`, speculative execution emitted `\boxed{391}` with `acceptance_rate = 34.04%` (`32/94` evaluated draft tokens), `mean_emitted_tokens = 1.48`, `fast_commits = 5`, managed workspace `223,398,300 B` (`213.0 MiB`), `cuda_peak_increment_bytes = 327,380,992 B` (`312.2 MiB`), and `peak_allocated_gib = 13.827 GiB`. **No net speedup was achieved** on this short prompt (`9.471 s` speculative generation wall time for 99 emitted tokens vs. `7.142 s` ordinary baseline for 189 emitted tokens; `net_speedup_achieved = null`).
+- **Experimental CUDA Triton kernel checks (Phase 3)**: `capacity_aware` Triton vs. Torch BF16 `prefill_max_diff = 0.0156`, `decode_max_diff = 0.0312`; `two_hop_enabled` `total == 517`; `identity` writer CUDA packed diff `0.00000`; `early_window_late_anchor` `72.00 MiB` ledger check passed.
+
 ## Historical report workloads
 
 Single-request sustained decoding uses 128K input and 128K output. The native-context boundary check uses 254K input and 2K output; both total 262,144 tokens. The long-generation grid combines input and output lengths in {4K, 8K, 16K, 32K}, at batch sizes 32, 64, 128, 256, 320, 384, and 512. The short grid uses 4K input and 2K output at batch sizes 1, 2, 4, 8, 16, 32, 64, 128, 256, 320, 384, and 512.

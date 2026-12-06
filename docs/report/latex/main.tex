@@ -1,10 +1,47 @@
+\pdfminorversion=7
 \documentclass[10pt,a4paper]{article}
 \usepackage[T1]{fontenc}
-\usepackage{newtxtext,newtxmath}
+\IfFileExists{newtxtext.sty}{%
+  \usepackage{newtxtext,newtxmath}%
+}{%
+  \usepackage{mathptmx}%
+  \usepackage[scaled=0.90]{helvet}%
+}
 \usepackage[left=20.5mm,right=20.5mm,top=25mm,bottom=25mm,headheight=24pt,headsep=13pt]{geometry}
-\usepackage{amsmath,mathtools,booktabs,tabularx,array,multirow}
-\usepackage{graphicx,xcolor,hyperref,caption,enumitem,microtype,titlesec,placeins,needspace,fancyhdr}
-\usepackage{algorithm,algpseudocode}
+\usepackage{amsmath,amssymb,amsthm,mathtools,booktabs,tabularx,array,multirow}
+\usepackage{graphicx,xcolor,hyperref,caption,enumitem,microtype,titlesec,placeins,needspace,fancyhdr,float}
+\IfFileExists{algorithm.sty}{%
+  \usepackage{algorithm}%
+}{%
+  \floatstyle{ruled}%
+  \newfloat{algorithm}{htbp}{loa}%
+  \floatname{algorithm}{Algorithm}%
+}
+\newcounter{algline}
+\newcounter{algindent}
+\newcommand{\alglead}{\noindent\makebox[1.8em][r]{\footnotesize\arabic{algline}:}\hspace{0.6em}\ifnum\value{algindent}>0\hspace*{\numexpr\value{algindent}*14\relax pt}\fi}
+\IfFileExists{algpseudocode.sty}{%
+  \usepackage{algpseudocode}%
+}{%
+  \providecommand{\Require}{\par\noindent\textbf{Require:} }%
+  \providecommand{\Ensure}{\par\noindent\textbf{Ensure:} }%
+  \providecommand{\Comment}[1]{\hfill$\triangleright$~\textit{##1}}%
+  \providecommand{\State}{\par\stepcounter{algline}\alglead}%
+  \providecommand{\If}[1]{\par\stepcounter{algline}\alglead\textbf{if} ##1 \textbf{then}\stepcounter{algindent}}%
+  \providecommand{\ElsIf}[1]{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{else if} ##1 \textbf{then}\stepcounter{algindent}}%
+  \providecommand{\Else}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{else}\stepcounter{algindent}}%
+  \providecommand{\EndIf}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end if}}%
+  \providecommand{\For}[1]{\par\stepcounter{algline}\alglead\textbf{for} ##1 \textbf{do}\stepcounter{algindent}}%
+  \providecommand{\EndFor}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end for}}%
+  \providecommand{\While}[1]{\par\stepcounter{algline}\alglead\textbf{while} ##1 \textbf{do}\stepcounter{algindent}}%
+  \providecommand{\EndWhile}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end while}}%
+  \providecommand{\Return}{\textbf{return} }%
+  \newenvironment{algorithmic}[1][0]{\setcounter{algline}{0}\setcounter{algindent}{0}\parskip=1.5pt\parindent=0pt}{\par}%
+}
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}[section]
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}[section]
 \definecolor{Blue}{HTML}{2463B4}
 \definecolor{YANblue}{HTML}{2463B4}
 \hypersetup{colorlinks=true,linkcolor=Blue,citecolor=black,urlcolor=Blue,
@@ -72,4 +109,6 @@
 \input{chapters/runtime_appendix.tex}
 \FloatBarrier
 \input{chapters/implementation_detail.tex}
+\FloatBarrier
+\input{chapters/extensions_appendix.tex}
 \end{document}

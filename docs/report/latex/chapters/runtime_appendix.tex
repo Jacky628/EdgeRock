@@ -1,54 +1,93 @@
 \FloatBarrier
-\section{Runtime protocols and memory accounting}
+\section{Runtime Protocols, Precision Contracts, and Qualification Ledgers}
 \label{app:runtime}
 
-\subsection{Workloads and hardware}
-All runs use one NVIDIA Hopper 80GB GPU and tensor-parallel size one. All matrix weights and KV are BF16.
+\subsection{Workloads, Timing Definitions, and Historical Benchmark Configuration}
 
-Here $1\mathrm{K}=1{,}024$ tokens. The sustained single-request workload (batch size $=1$) is 128K input plus 128K output. A second single-request workload uses 254K input and 2K output, with three independent runs per model for EdgeRock and Qwen; both workloads total 262,144 tokens. Long-generation throughput uses 4K/8K/16K/32K inputs and 32K output. The full EdgeRock sweep combines those four input lengths with the same four output lengths at batches 32, 64, 128, 256, 320, 384, and 512. A separate 4K-input/2K-output sweep covers batch sizes 1, 2, 4, 8, 16, 32, 64, 128, 256, 320, 384, and 512. Each EdgeRock configuration uses three independent runs; rates are medians unless specified as weighted.
-
-The benchmark uses synthetic input tokens, EOS ignored, and a 256-token warmup at the target input length and batch capacity. EdgeRock uses full-vocabulary autoregressive sampling with temperature 1.0, top-$k$ 20, top-$p$ 0.95, and presence penalty 1.5.
-
-\subsection{Timed intervals and aggregation}
-\textbf{Decode rate} measures output after each request's first token, including sampling, state updates, graph management, and runtime scheduling. The single-request curves report cumulative rate every 4K output tokens. \textbf{End-to-end output-token throughput} divides the total number of generated output tokens by the full generation-call duration, including prefill time. Input tokens do not enter the token count. Both exclude model loading, warmup, tokenization, and text decoding.
-
-Mean throughput ratios weight the four 32K-output workloads equally, using each runtime's best measured batch. Weighted batch throughput divides total subsequent output tokens by total decode time across all 16 length pairs and three runs; per-sequence rate divides it by the active batch. Bands show the range across runs. Memory results use peak allocated and reserved memory across runs.
-
-\subsection{Runtime configuration and prompt reuse}
-Packed projections and fused normalization, rotary encoding, and memory operations reduce data movement. At batch size $512$, the runtime shares original and packed BF16 weight storage, saving 4.95\,GiB. At batch size $1$, the runtime fuses output-head processing with full-vocabulary sampling and state updates. Decoding is autoregressive, with weights and history on the GPU.
+All throughput and GPU memory benchmarks execute on a single NVIDIA Hopper 80GB GPU with tensor-parallel size $\mathrm{TP}=1$, unquantized BF16 model weights, BF16 local/anchor KV caches, and $1\mathrm{K}=1{,}024$ tokens.
+\begin{itemize}
+\item \textbf{Timing definitions:} \emph{Decode rate} divides subsequent generated tokens (after each request's first output token) by decode wall time, including sampling, state commits, CUDA Graph replay, and scheduler overhead, while excluding prefill. \emph{End-to-end output-token throughput} divides total generated output tokens by full generation wall time \emph{including prefill}; prompt tokens never enter the numerator. Model loading, 256-token warmup, tokenization, and detokenization are excluded from both metrics.
+\item \textbf{Historical report grid:} Single-request sustained runs test 128K input + 128K output ($B=1$) and 254K input + 2K output ($B=1$, three independent processes per model; both total $262{,}144$ tokens). Long-generation batch sweeps cross $\{4\mathrm{K},8\mathrm{K},16\mathrm{K},32\mathrm{K}\}$ inputs with $\{4\mathrm{K},8\mathrm{K},16\mathrm{K},32\mathrm{K}\}$ outputs across $B\in\{32,64,128,256,320,384,512\}$; short-context sweeps test 4K input + 2K output across $B\in\{1,2,4,8,16,32,64,128,256,320,384,512\}$. Each EdgeRock point reflects the median of three independent runs (or pooled tokens divided by pooled decode time for weighted 16-pair aggregates). Historical benchmarks use synthetic token IDs, EOS disabled, temperature $1.0$, top-$k$ $20$, top-$p$ $0.95$, presence penalty $1.5$, and up to 8 continuations sharing each prompt prefill (\texttt{-\/-k 8} for $B\ge 8$) before diverging into independent GDN, SWA, and RMA state slots.
+\end{itemize}
 
 \begin{table}[!htbp]
 \centering\small
-\caption{Runtime configuration of each model on one Hopper 80GB GPU.}
+\caption{Historical pre-release runtime configurations corresponding to Figures~\ref{fig:throughput}--\ref{fig:memory-capacity} and Tables~\ref{tab:peer-throughput}--\ref{tab:short-scaling} on one Hopper 80GB GPU.}
 \label{tab:runtime-configurations}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{.20\linewidth}>{\raggedright\arraybackslash}p{.23\linewidth}Y@{}}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{.20\linewidth}>{\raggedright\arraybackslash}p{.26\linewidth}Y@{}}
 \toprule
-Model & History precision & Execution path\\
+Model & Historical state precision & Execution engine and attention kernels\\
 \midrule
-EdgeRock-4B & BF16 KV; GDN: FP32 at batch size $1$, FP16 otherwise; FP32 updates & Custom CUDA Graph engine; fused BF16 kernels; directly indexed state and local rings\\
+EdgeRock-4B (historical) & BF16 KV; GDN stored in FP32 at $B=1$, FP16 at $B>1$; FP32 updates & Native CUDA Graph engine; fused BF16 projections/norms; $B=1$ output-head/sampling fusion; $B=512$ shared packed BF16 weights ($-4.95\,\mathrm{GiB}$)\\
 \addlinespace[4pt]
-Qwen3.5-4B & BF16 KV; FP32 GDN state & vLLM~\cite{pagedattention} CUDA Graphs; FlashAttention-3~\cite{flashattention3} (batch size $1$), -4~\cite{flashattention4} (batch); FlashInfer~\cite{flashinfer} GDN prefill and fused decode\\
+Qwen3.5-4B & BF16 KV; FP32 GDN state & vLLM~\cite{pagedattention} CUDA Graphs, 16K chunked prefill; FlashAttention-3~\cite{flashattention3} ($B=1$) / -4~\cite{flashattention4} (batch); FlashInfer~\cite{flashinfer} GDN kernels\\
 \addlinespace[4pt]
-Gemma 4 E4B & BF16 KV & vLLM O3; FlashAttention-4; language model only\\
+Gemma 4 E4B & BF16 KV & vLLM O3; FlashAttention-4; language backbone ($\approx 8\mathrm{B}$ total checkpoint parameters, 95\% GPU memory utilization)\\
 \addlinespace[4pt]
-MiniCPM5-2B & BF16 KV & vLLM O3; FlashAttention-3\\
+MiniCPM5-2B & BF16 KV & vLLM O3; FlashAttention-3 ($\approx 2.52\mathrm{B}$ checkpoint parameters, 95\% GPU memory utilization)\\
 \addlinespace[4pt]
-LFM2.5-2.6B & BF16 KV & vLLM 0.23.0; CUDA Graphs and chunked prefill\\
+LFM2.5-2.6B & BF16 KV & vLLM 0.23.0; CUDA Graphs and 16K chunked prefill (95\% GPU memory utilization)\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-EdgeRock and LFM test batches 32, 64, 128, 256, 320, 384, and 512; Qwen and MiniCPM test 32 and 64; Gemma tests 64 and 128. Batch denotes submitted requests. EdgeRock maintains the target concurrency; vLLM schedules active requests within its cache budget. Eight continuations share each prompt in the EdgeRock batch grid, then retain independent recurrent, local-attention, and anchor state. The short sweep shares a prompt across up to eight requests.
+\subsection{Released All-Batch BF16 Runtime Qualification and Backend Matrix}
 
-The vLLM peers use CUDA Graphs, chunked prefill, and a 16K prefill-token budget. Qwen, Gemma, and MiniCPM use asynchronous scheduling. Gemma, MiniCPM, and LFM use 95\% GPU-memory utilization. The synthetic single-request workloads use a 256K execution capacity with unchanged weights and RoPE frequencies. Gemma E4B denotes effective scale; its full checkpoint is approximately 8B parameters. MiniCPM's checkpoint is approximately 2.52B.
+Subsequent to the historical report sweep, the released native CUDA runtime (\texttt{install\_inference}) standardized GDN recurrent-state storage to \textbf{BF16 across all batch sizes} (\texttt{bf16\_non\_anchor}, keeping FP32 updates) and replaced cuDNN SDPA local-ring decode with deterministic grouped \texttt{EFFICIENT\_ATTENTION} over zero-stride physical-ring views. Table~\ref{tab:release-qualification} records the independent-prefill H800 qualification (PyTorch \texttt{2.11.0+cu130}, cuDNN \texttt{91900}, 4K input + 2K output, no prefix sharing, three timed trials after full warmup; artifact \texttt{SOURCE.json}), Table~\ref{tab:h100-reacceptance} records the subsequent H100 SXM re-acceptance (\texttt{2026-12-02}; \texttt{PyTorch 2.8.0+cu128}, CUDA~12.8), and Table~\ref{tab:backend-matrix} summarizes precision and feature boundaries across all repository execution paths. Note that Tables~\ref{tab:release-qualification} and~\ref{tab:h100-reacceptance} report \emph{end-to-end output tokens/s including independent prefill} and therefore cannot be directly compared numerically against prefill-excluded decode rates in Table~\ref{tab:short-scaling}.
 
-\subsection{History and device allocation}
-The 72\,MiB of attention KV is a configuration-derived bound. During decoding, the local cache stores 1,023 preceding positions and the decoder supplies the current token. The history tensors in Table~\ref{tab:state-budget} total 97.76\,MiB per sequence in the batch runtime, including recurrent state, convolution state, and anchor metadata.
+\begin{table}[!htbp]
+\centering\small
+\caption{Released all-batch BF16 runtime qualification on one H800 80GB GPU (4K input + 2K output, independent prefill included, no prompt reuse). Both implementations produced identical deterministic token hashes across all three timed repetitions.}
+\label{tab:release-qualification}
+\begin{tabularx}{\linewidth}{@{}r>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}Xrrrr@{}}
+\toprule
+Batch & Pre-correction output TPS (3 trials) & Released BF16 output TPS (3 trials) & Orig.\ med. & Rel.\ med. & $\Delta$ (\%) & Peak alloc.\ (GiB)\\
+\midrule
+1 & 230.410 / 230.385 / 219.525 & 210.746 / 210.726 / 203.972 & 230.385 & 210.726 & $-8.53$ & 14.270\\
+512 & 8270.370 / 8272.755 / 8233.773 & 8218.094 / 8217.190 / 8168.149 & 8270.370 & 8217.190 & $-0.64$ & 63.548\\
+\bottomrule
+\end{tabularx}
+\end{table}
 
-Peak tensor allocation includes weights, history, input/output buffers, graph storage, and temporary workspace. Reserved memory also includes cached allocator blocks. At batch size $512$, shared storage for original and packed BF16 projections eliminates duplicate weights while retaining the full history capacity.
+\begin{table}[!htbp]
+\centering\small
+\caption{Hopper H100 SXM re-acceptance (\texttt{2026-12-02}, \texttt{PyTorch 2.8.0+cu128}, CUDA~12.8, \texttt{bf16\_non\_anchor}, \texttt{fast} profile; \texttt{SOURCE.json}). Top: fixed-length independent-prefill (\texttt{k=1}) qualification and $128\mathrm{K}$ bounded-memory check. Bottom: \texttt{-\/-workload-mode} sweep at $B=8$, $2\mathrm{K}$ prefill, $512$-token cap.}
+\label{tab:h100-reacceptance}
+\begin{tabularx}{\linewidth}{@{}lrrrrY@{}}
+\toprule
+Configuration & Output TPS & Decode TPS & Alloc.\ (GiB) & Res.\ (GiB) & Provenance / notes\\
+\midrule
+$B=1$, 4K+2K (3 procs) & 205.040 & 207.411 & 14.270 & 14.438 & Trials: 201.871 / 205.864 / 205.040; 2-proc 4K+512 SHA-256 match\\
+$B=512$, 4K+2K (3 procs) & 8,026.025 & 12,218.44 & 63.578 & 66.230 & Trials: 8029.830 / 8022.867 / 8026.025; $4.95\,\mathrm{GiB}$ shared weights (216 checks); 2-proc SHA-256 match\\
+$B=1$, 128K+4K (1 run) & 180.970 & 208.540 & 16.000 & 16.529 & $\mathrm{TTFT}=2.997\,\mathrm{s}$; confirms $O(1)$ memory at 128K prefill\\
+\midrule
+\texttt{fixed\_shared} ($B=8$, \texttt{k=8}) & 1,139.00 & 1,167.00 & 14.40 & 14.59 & 1 unique prompt (2,048 prefill), 4,096 gen, 0 refilled\\
+\texttt{unique\_prompts} ($B=8$, \texttt{k=1}) & 1,065.05 & 1,171.77 & 16.68 & 16.96 & 8 unique prompts (16,384 prefill), 4,096 gen, 0 refilled\\
+\texttt{natural\_stop} ($B=8$, \texttt{k=1}) & 399.25 & 429.14 & 16.68 & 16.96 & 8 unique prompts (16,384 prefill), 1,941 gen, EOS enabled\\
+\texttt{mixed\_length} ($B=8$, \texttt{k=1}) & 335.97 & 514.24 & 16.68 & 16.96 & 16 unique prompts (20,474 prefill), 3,576 gen, 8 refilled\\
+\bottomrule
+\end{tabularx}
+\end{table}
 
-\subsection{Measured throughput and memory}
-Tables~\ref{tab:peer-throughput}--\ref{tab:short-scaling} list the measurements behind Figures~\ref{fig:throughput}--\ref{fig:memory-capacity}.
+\begin{table}[!htbp]
+\centering\small
+\caption{Precision contracts, Tier-3 persistent state sizes, and feature boundaries across repository backends.}
+\label{tab:backend-matrix}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{.22\linewidth}>{\raggedright\arraybackslash}p{.22\linewidth}rY@{}}
+\toprule
+Execution path & Weights / KV / GDN state & Tier-3 / seq & Supported serving \& workload features\\
+\midrule
+Native \texttt{cuda} (\texttt{fast} / \texttt{reference}) & BF16 / BF16 / BF16 (\texttt{bf16\_non\_anchor}, FP32 upd.) & 97.76\,MiB & Hopper SM90; 4 benchmark modes (\texttt{fixed\_shared}, \texttt{unique\_prompts}, \texttt{natural\_stop}, \texttt{mixed\_length}); $B=1$ prefix cache \& $n$-gram speculation\\
+\addlinespace[3pt]
+Native \texttt{torch} (CUDA / CPU) & BF16 or FP32 / same / FP32 & 121.76\,MiB (BF16 KV) & Portable CPU/GPU; 1,024-token chunked prefill; all P0--P3 diagnostic, ablation, quota, feedback, and two-hop paths\\
+\addlinespace[3pt]
+\texttt{vllm\_edgerock} / \texttt{sglang\_models} & BF16 / BF16 / FP32 (\texttt{mamba\_ssm\_dtype}) & $\approx 121.76$\,MiB & Continuous batching ($\mathrm{TP}=1$); heterogeneous $K_l$ supported under uniform $W_l$; prefix/radix cache and speculative decoding disabled. H100 SXM (\texttt{2026-12-02}): PyPI \texttt{vllm 0.28/0.29} requires \texttt{-\/-enforce-eager} (upstream \texttt{Qwen3\_5ForCausalLM} \texttt{FULL\_DECODE\_ONLY} GDN bug, whereas standalone \texttt{EdgeRockMemory} SM90 CUDA Graph + \texttt{PAD\_SLOT\_ID=-1} passes with $0.0$ diff); SGLang \texttt{0.5.20} passes decode CUDA Graphs (\texttt{fa3}, \texttt{bs 1 2 4}) with \texttt{SGLANG\_ENABLE\_JIT\_DEEPGEMM=0} on CUDA~12.8\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Historical Benchmark Tables}
+Tables~\ref{tab:peer-throughput}--\ref{tab:short-scaling} report the historical measurements plotted in Figures~\ref{fig:throughput}--\ref{fig:memory-capacity}.
 
 \PeerThroughputResults
 \BatchScalingResults

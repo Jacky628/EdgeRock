@@ -1,44 +1,63 @@
-\section{Do distant answers depend on RMA?}
+\section{Mechanistic Diagnostics, Variable-Binding Bottlenecks, and Causal Attribution}
 \label{sec:diagnostic}
 
-RMA is what lets EdgeRock-4B use evidence beyond its local window. On 256 contexts of 16K to 130,000 input tokens, with four queries each covering retrieval, state updates, cross-document combination, and variable binding, it answers \textbf{94.1\%} of queries; with RMA disabled, it answers \textbf{0.4\%} (Figure~\ref{fig:memory}). Memory is learned early and kept through post-training: query accuracy rises from 79.4\% after RMA adaptation (M0) to 96.1\% after joint adaptation (R) and stays at 94.1\% in the final model (Figure~\ref{fig:memory}a).
+To verify whether EdgeRock-4B genuinely relies on Rock Memory Anchors for information far beyond its $W=1{,}024$ local window—and to identify where fixed-bank memory succeeds or breaks down—we evaluate a diagnostic suite of 256 long contexts spanning $16\mathrm{K}$ to $130{,}000$ input tokens. Each context contains four queries ($1{,}024$ total queries; $64$ contexts per task family) covering exact retrieval, state-update interpretation, cross-document combination, and multi-step variable binding. We carefully distinguish \emph{marginal per-query accuracy} (fraction of individual answers correct out of $1{,}024$) from \emph{complete-context success} (fraction of contexts out of $256$ in which all four queries are answered correctly). With RMA active, EdgeRock-4B achieves \textbf{94.1\%} per-query accuracy ($964/1{,}024$) and \textbf{80.1\%} complete-context success ($205/256$); disabling RMA at inference time collapses performance to \textbf{0.4\%} ($4/1{,}024$) and \textbf{0.0\%} ($0/256$), respectively (Figure~\ref{fig:memory}). Across the conversion pipeline, per-query accuracy rises from 79.4\% after frozen-backbone RMA warmup ($\mathrm{M0}$) to 96.1\% after joint long-context adaptation ($\mathrm{R}$), and stabilizes at 94.1\% following supervised post-training ($\mathrm{S}$) and $\mathrm{RLVR}$ (Figure~\ref{fig:memory}a).
 
 \begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{memory_diagnostic.pdf}
-\caption{\textbf{Distant-memory reasoning.} \textbf{(a)} Query accuracy and complete-context success after RMA adaptation (M0), joint adaptation (R), supervised fine-tuning (S), and reinforcement learning with verifiable rewards (RLVR). Complete-context success requires all four answers to be correct. \textbf{(b)} The final model with all eight RMA modules on or off; recurrence and local attention remain active in both settings. With RMA enabled, EdgeRock correctly answers 94.1\% of queries and completes 80.1\% of contexts across retrieval, state updates, cross-document combination, and variable binding.}
+\caption{\textbf{Long-range memory diagnostics across 16K--130K token contexts.} \textbf{(a)} Marginal per-query accuracy ($1{,}024$ queries) and strict four-of-four complete-context success ($256$ contexts) across conversion stages ($\mathrm{M0}$, $\mathrm{R}$, $\mathrm{S}$, and $\mathrm{RLVR}$). \textbf{(b)} Inference-time pathway ablation on the final EdgeRock-4B checkpoint with all eight RMA modules enabled vs.\ zeroed out while keeping all 24 GDN recurrent layers and $W=1{,}024$ SWA windows active.}
 \label{fig:memory}
 \end{figure}
 
-\subsection{Without RMA, distant recall collapses}
+\subsection{Pathway Dependence Under Inference-Time RMA Ablation}
 \label{sec:memory-branch-intervention}
-All eight RMA modules are disabled at inference time while the recurrent backbone and local attention remain active. Correct answers fall from 964 to 4 of 1,024 queries, and complete-context success from 205 to 0 of 256 contexts (Figure~\ref{fig:memory}). Because RMA is disabled only at inference, this shows that in the trained model, distant answers flow through RMA rather than through recurrence or the local window.
 
-\subsection{RMA across memory tasks}
-\paragraph{Task breakdown.}
-EdgeRock-4B achieves 90.6\% complete-context success on exact retrieval, 87.5\% on state-update interpretation, and 89.1\% on cross-document combination (Table~\ref{tab:memory-task-breakdown}).
+Zeroing the output of all eight RMA modules at inference time leaves GDN recurrence and local sliding-window attention intact, yet reduces correct answers from $964$ to $4$ out of $1{,}024$ queries (Figure~\ref{fig:memory}b). We state the exact causal interpretation of this result: because downstream layers were adapted in stages $\mathrm{R}$--$\mathrm{RLVR}$ with RMA active, inference-time ablation demonstrates \emph{strict pathway dependence in the trained EdgeRock-4B model}—confirming that distant factual bindings are routed through the anchor banks rather than redundantly duplicated in GDN recurrent states. It should not be conflated with an upper bound on what a pure GDN+SWA model could achieve if retrained from scratch without RMA, as zeroing an active residual branch also induces an internal representation shift; isolating the architectural ceiling requires the retrained \texttt{gdn\_swa\_no\_rma} and \texttt{gdn\_swa\_param\_matched} controls specified in Section~\ref{sec:training}.
 
-\paragraph{Paired evidence interventions.}
-EdgeRock-4B answers both versions correctly in 89.8\% of 256 pairs where changed distant evidence requires a changed answer, and in 96.5\% of 256 pairs where the answer should stay the same (Table~\ref{tab:paired-memory-interventions}).
+\subsection{Task-Stratified Breakdown and Paired Counterfactual Interventions}
+
+Table~\ref{tab:memory-task-breakdown} disaggregates complete-context success across the four task families and reports paired distant-evidence counterfactuals:
+\begin{itemize}
+\item \textbf{High reliability on direct retrieval, state updates, and cross-document synthesis:} Complete-context (all-four-correct) success reaches \textbf{90.6\%} ($58/64$) on exact retrieval, \textbf{87.5\%} ($56/64$) on state-update interpretation, and \textbf{89.1\%} ($57/64$) on cross-document combination.
+\item \textbf{Pronounced bottleneck on multi-step variable binding:} Complete-context success drops to \textbf{53.1\%} ($34/64$ contexts) on variable binding, where chains of indirect assignments, copies, and overwrites ($x\gets v_1$, $y\gets x$, $x\gets v_2$, query $y$) must be resolved across tens of thousands of intervening tokens. Note that because complete-context success requires four correlated queries to succeed jointly, 53.1\% is a compound context-level metric and cannot be directly compared numerically to the 94.1\% overall per-query rate; nonetheless, variable binding accounts for $30$ of the $51$ failed contexts across the entire suite ($58.8\%$ of all context-level failures).
+\item \textbf{Counterfactual sensitivity and stability:} To verify that correct answers reflect genuine conditioning on stored distant anchors rather than parametric priors or superficial shortcuts, we apply paired localized edits to distant evidence tens of thousands of tokens prior to the query while holding surrounding text fixed. Across $256$ sensitivity pairs where the edit changes the ground-truth answer, EdgeRock-4B answers \emph{both} pre- and post-edit versions correctly in \textbf{89.8\%} ($230/256$) of cases; across $256$ stability pairs where an edit to nearby distractor text leaves the ground-truth answer unchanged, dual-correct accuracy is \textbf{96.5\%} ($247/256$), with zero answer flips among solved pairs.
+\end{itemize}
 
 \begin{table}[!htbp]
 \centering\small
-\caption{Memory diagnostics. Top: complete-context success by task, requiring all four answers in a context to be correct (64 contexts per task). Bottom: paired changes to distant evidence, requiring both answers to be correct (256 pairs each); among pairs whose answer should stay the same, the answer never changed.}
+\caption{Mechanistic memory diagnostics over 16K--130K contexts. Top: strict complete-context success by task family (requiring all four queries per context to be answered correctly; $64$ contexts per family). Bottom: paired counterfactual edits to distant evidence ($256$ pairs per condition, requiring exact correctness on both members of each pair).}
 \label{tab:memory-task-breakdown}\label{tab:paired-memory-interventions}
 \begin{tabularx}{\linewidth}{@{}Yrr@{}}
 \toprule
- & Correct / total & Rate (\%)\\
+Diagnostic condition & Correct / total & Rate (\%)\\
 \midrule
-\multicolumn{3}{@{}l}{\textit{Complete-context success by task}}\\
+\multicolumn{3}{@{}l}{\textit{Complete-context success by task family (all 4 queries correct)}}\\
 Exact retrieval & 58 / 64 & 90.6\\
 State-update interpretation & 56 / 64 & 87.5\\
 Cross-document combination & 57 / 64 & 89.1\\
 Variable binding & 34 / 64 & 53.1\\
-All tasks & 205 / 256 & 80.1\\
+All task families combined & 205 / 256 & 80.1\\
 \addlinespace[4pt]
-\multicolumn{3}{@{}l}{\textit{Paired changes to distant evidence}}\\
-Answer should change & 230 / 256 & 89.8\\
-Answer should stay the same & 247 / 256 & 96.5\\
+\multicolumn{3}{@{}l}{\textit{Paired counterfactual edits to distant evidence (both answers correct)}}\\
+Sensitivity pairs (answer should change) & 230 / 256 & 89.8\\
+Stability pairs (answer should stay the same) & 247 / 256 & 96.5\\
 \bottomrule
 \end{tabularx}
 \end{table}
+
+\subsection{Temporal Instrumentation and Four-Way Causal Attribution for Variable Binding}
+\label{sec:causal-attribution}
+
+Diagnosing \emph{why} variable binding degrades to 53.1\% exposes fundamental limitations in naive post-hoc inspection. Merely checking whether a source token index $p^*$ appears in \texttt{state.positions} at the end of generation—or inspecting raw query--key attention weights—cannot establish causal failure modes for four reasons: (i) \emph{temporal mismatch}: an anchor may be present when needed at intermediate reasoning step $t_1$ and legitimately evicted before generation terminates at $t_2$, or evicted prematurely prior to $t_1$; (ii) \emph{distributed causal encoding}: because the writer consumes contextualized hidden states $u_t$, a binding $y\gets x$ may be encoded at a subsequent summary token, across a different KV group, or partially in GDN state even if the lexical token $p^*$ is absent; (iii) \emph{attention--causality gap}: high attention weight $w_{tj,h}$ does not imply useful information transfer if the written value $v_{j,g}$ lacks the bound value or if the output gate $g_{t,h}\approx 0$; and (iv) \emph{compositional failure}: RMA may retrieve both $x\gets v_1$ and $y\gets x$ accurately while downstream layers fail to compose the transitive chain within a single forward pass.
+
+To turn failure attribution into a falsifiable causal procedure, our diagnostic framework (\texttt{runtime/diagnostics/}) combines a temporal boundary-and-query recorder (\texttt{MemoryDiagnosticsRecorder}) with a controlled 4-way causal intervention engine (\texttt{run\_variable\_binding\_attribution}; formal rules in Appendix~\ref{app:extensions}):
+\begin{enumerate}
+\item \textbf{Temporal boundary and read telemetry:} At every $C=256$ commit boundary and query step, the recorder logs per-layer, per-group commit thresholds $\tau_{b,g}$, candidate entry rates, retained anchor age quantiles ($t-p$), inter-group Jaccard position overlap, query-time null-slot mass $\alpha_{0,t,h}$, pre/post-gate norms, and full source-position lifecycles (\texttt{entered\_pending} $\to$ \texttt{admitted\_committed} $\to$ \texttt{evicted\_at\_block} $\to$ \texttt{survived\_to\_query} $\to$ \texttt{read\_at\_query}).
+\item \textbf{Four-way counterfactual interventions:} On delayed transitive assignment probes ($x\gets v_1$, $x\gets v_2$, $y\gets x$, $x\gets v_1$, query $y$), target-vs.-distractor logit margins are compared across five runs: baseline, oracle forced retention (\texttt{force\_retain\_positions}, boosting tracked $a_{t,g}\gets +10^6$ and quarantined via \texttt{is\_oracle\_diagnostic=True} so oracle bounds never enter benchmark scores), forced retention with zeroed written KV (\texttt{write\_masked}), RMA output zeroing (\texttt{read\_ablated}), and local SWA state-refresh echoing (\texttt{refresh\_hint}). Comparing margin shifts across these interventions deterministically separates \texttt{admission\_\allowbreak failure}, \texttt{read\_\allowbreak gate\_\allowbreak closed}, \texttt{write\_\allowbreak representation\_\allowbreak failure}, \texttt{read\_\allowbreak routing\_\allowbreak failure} (including null-slot dominance), and \texttt{reasoning\_\allowbreak utilization\_\allowbreak failure}—verified under injected unit faults across all failure classes.
+\end{enumerate}
+
+\subsection{Operational Context Length Versus Effective Semantic Memory Horizon}
+\label{sec:stress-design}
+
+Finally, we distinguish \emph{operational execution length} from \emph{effective semantic memory horizon}. Completing 256K-token synthetic decoding without out-of-memory errors or throughput decay (Section~\ref{sec:systems}) verifies $O(1)$ state allocation and constant per-token kernel latency, but does not prove lossless recall under arbitrary information density at 256K tokens. Even within 16K--130K tokens, fixed-capacity banks face fundamental pigeonhole trade-offs as independent facts proliferate or adversarial distractors compete for $K=1{,}024$ slots. To standardize systematic evaluation beyond fixed four-query diagnostics, the evaluation suite incorporates a deterministic seven-track memory stress generator (\texttt{run.py stress-gen} / \texttt{evaluate -\/-suite stress}; Appendix~\ref{app:protocol}) varying context length alongside: (1) \texttt{multi\_fact\_density}, (2) \texttt{state\_update\_conflict} (explicitly tracking \texttt{stale\_value\_error} rates), (3) \texttt{salient\_distractor\_flood}, (4) \texttt{task\_switch\_revisit}, (5) \texttt{semantic\_paraphrase} (zero lexical key overlap), (6) \texttt{unanswerable\_abstention} (paired with answerable controls on identical contexts to measure false-positive memory hallucination), and (7) \texttt{multimodal\_slot\_competition} (textual patch-stream proxy).

@@ -1,55 +1,61 @@
-\section{What does constant memory buy in deployment?}
+\section{Systems Performance, Runtime Qualification, and Serving Boundaries}
 \label{sec:systems}
 
-Constant memory turns directly into serving gains. On one Hopper 80GB GPU, EdgeRock-4B decodes a single request at \textbf{\EdgeLongTPS{} tokens/s} through 128K output, runs \textbf{512} long-generation sequences at once, and averages \textbf{\EdgeBatchRatio{}$\times$} Qwen3.5-4B's end-to-end throughput. The gains come from fixed history: per-token work does not grow with context, and one GPU runs more sequences at once. Implementation details such as CUDA Graphs and fused BF16 kernels are in Appendix~\ref{app:runtime}.
+Constant persistent history translates directly into deterministic memory budgeting and high-concurrency serving capacity. Under the historical report benchmark configuration on a single NVIDIA Hopper 80GB GPU, EdgeRock-4B sustains \textbf{\EdgeLongTPS{} decode tokens/s} across 128K generated tokens at batch size $1$, executes \textbf{512} concurrent long-generation sequences without preemption, and achieves \textbf{\EdgeBatchRatio{}$\times$} mean (up to \textbf{\EdgePeakBatchRatio{}$\times$} peak) end-to-end output-token throughput relative to Qwen3.5-4B at each engine's best measured batch size. Below, we analyze single-request stability, concurrency scaling, short-context efficiency, and memory determinism, while explicitly distinguishing historical pre-release benchmark tables from the current all-batch BF16 runtime qualification and external serving adapter boundaries (Appendix~\ref{app:runtime}).
 
 \FloatBarrier
-\subsection{Steady decoding and higher throughput}
+\subsection{Sustained Decoding and Capacity-Driven Batch Throughput}
 \label{sec:throughput}\label{sec:batch}
 
-\paragraph{Single-request decoding.}
-EdgeRock-4B sustains \textbf{\EdgeLongTPS{} tokens/s} through 128K output after 128K input, \textbf{\EdgeSingleRatio{}$\times$} Qwen3.5-4B's rate under the same workload at batch size $1$. Decoding remains nearly flat throughout generation (Figure~\ref{fig:decode-speed}a). With 254K input and 2K output, reaching the same 256K total length, EdgeRock-4B decodes at \textbf{226.6 tokens/s} versus Qwen3.5-4B's 133.9, a \textbf{1.69$\times$} gain.
+\paragraph{Single-request long-horizon decoding.}
+At batch size $B=1$ following a 128K-token synthetic prefill, EdgeRock-4B sustains \textbf{\EdgeLongTPS{} decode tokens/s} across 128K generated output tokens—\textbf{\EdgeSingleRatio{}$\times$} Qwen3.5-4B's rate under the identical 256K total-length workload—with a flat decode-rate trajectory from 4K to 128K generated tokens (Figure~\ref{fig:decode-speed}a). Under an asymmetric 254K-input, 2K-output boundary workload (also totaling $262{,}144$ tokens), EdgeRock-4B decodes at \textbf{226.6 tokens/s} versus Qwen3.5-4B's 133.9 tokens/s (\textbf{1.69$\times$}). We note an execution-path boundary: fixed-length $B=1$ benchmarks utilize a specialized output-head, top-$20$ sampling, and state-update fusion (\texttt{b1\_bf16\_output\_fusion}) restricted to fixed-length runs (\texttt{temperature=1.0}, \texttt{top\_k=20}, \texttt{top\_p=0.95}, EOS disabled, no streaming or resumed prefill), whereas general interactive generation (\texttt{demo}, \texttt{generate}, \texttt{serve}) executes the dynamic-refill CUDA Graph generator (\texttt{cuda\_graph\_generate\_top20\_dynamic\_refill}).
 
 \begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{runtime_scaling.pdf}
-\caption{\textbf{Long-context inference.} EdgeRock-4B and four compact models use BF16 weights and KV on one Hopper 80GB GPU. \textbf{(a)} Cumulative decode rate during 128K output after 128K input at batch size $1$. EdgeRock sustains \EdgeLongTPS{} tokens/s through the full output. \textbf{(b)} Output-token throughput for 4K--32K inputs and 32K output with repeated prompts. Only output tokens are counted; elapsed time includes prefill. Each model uses its best measured batch at each input length (Appendix Table~\ref{tab:peer-throughput}); EdgeRock leads across all four workloads.}
+\caption{\textbf{Long-context inference under the historical Hopper 80GB report benchmark.} All models use unquantized BF16 weights and BF16 attention KV on one Hopper 80GB GPU. \textbf{(a)} Cumulative decode rate across 128K output tokens after 128K input at $B=1$; EdgeRock-4B maintains a flat \EdgeLongTPS{} tokens/s rate, whereas growing-history baselines decay as KV traffic grows. \textbf{(b)} End-to-end output-token throughput (generated output tokens divided by total prefill-plus-decode wall time) across 4K--32K inputs with 32K output and 8-way shared prompt prefill at each runtime's best measured batch size ($B=512$ for EdgeRock vs.\ $B=32$--$128$ for vLLM baselines; Appendix Table~\ref{tab:peer-throughput}).}
 \label{fig:throughput}\label{fig:decode-speed}
 \end{figure}
 
-\paragraph{Long-generation throughput.}
-Across 4K, 8K, 16K, and 32K inputs with 32K output, EdgeRock-4B averages \textbf{\EdgeBatchRatio{}$\times$} Qwen3.5-4B's end-to-end throughput and \textbf{\EdgeLFMRatio{}$\times$} LFM2.5-2.6B's at each runtime's best measured batch (Appendix Table~\ref{tab:peer-throughput}). The gain comes from capacity. At 32K input and 32K output, each Qwen3.5-4B sequence ends with 2\,GiB of attention KV (32\,KiB per token), so its cache fills after a few dozen concurrent sequences on one 80GB GPU and further requests wait. EdgeRock's batch runtime keeps persistent history at 97.76\,MiB per sequence, so all 512 sequences remain active through the full output.
-
+\paragraph{Capacity-enabled long-generation batch throughput.}
+Across 4K, 8K, 16K, and 32K input lengths paired with 32K generated tokens per sequence, EdgeRock-4B averages \textbf{\EdgeBatchRatio{}$\times$} Qwen3.5-4B's end-to-end output-token throughput (peaking at \textbf{\EdgePeakBatchRatio{}$\times$}: $12{,}124$ vs.\ $1{,}889$ output tokens/s at 32K+32K) and \textbf{\EdgeLFMRatio{}$\times$} LFM2.5-2.6B's throughput when each engine operates at its optimal measured batch size (Appendix Table~\ref{tab:peer-throughput}). We emphasize the exact systems mechanism behind this ratio: it reflects \emph{HBM-capacity-enabled concurrency scaling} ($B=512$ for EdgeRock vs.\ $B=64$ for Qwen3.5-4B), not an iso-batch or iso-latency kernel speedup, and is measured on synthetic fixed-length workloads with EOS disabled and 8-way prompt prefill sharing (\texttt{-\/-k 8}). At 32K input plus 32K output, each Qwen3.5-4B request accumulates $2\,\mathrm{GiB}$ of attention KV ($32\,\mathrm{KiB}/\mathrm{token}$), exhausting an 80GB GPU after a few dozen concurrent sequences, whereas EdgeRock's $97.76\,\mathrm{MiB}$ per-sequence history keeps all 512 slots resident simultaneously through completion.
 
 \FloatBarrier
-\subsection{Concurrency scales to 512 sequences on one GPU}
+\subsection{Concurrency Scaling to 512 Active Sequences}
 \label{app:latency-memory}
 
-EdgeRock-4B supports \textbf{512 concurrent sequences} across all 16 input/output combinations of 4K, 8K, 16K, and 32K tokens on one Hopper 80GB. At batch size $512$, weighted decoding reaches \textbf{\EdgeWeightedTPS{} tokens/s}, or \textbf{\EdgePerSequenceTPS{} tokens/s per active sequence} (Figure~\ref{fig:batch-scaling}).
+Across the complete 16-cell Cartesian grid of $\{4\mathrm{K},8\mathrm{K},16\mathrm{K},32\mathrm{K}\}$ input and output lengths on a single Hopper 80GB GPU, EdgeRock-4B sustains up to \textbf{512 concurrent sequences} without eviction or recomputation. At $B=512$ (activating byte-identical sharing between original and packed BF16 projection weights via \texttt{b512\_share\_bf16\_weights}, saving $4.95\,\mathrm{GiB}$ of duplicate weight memory), pooled decode throughput reaches \textbf{\EdgeWeightedTPS{} tokens/s}, corresponding to \textbf{\EdgePerSequenceTPS{} tokens/s per active sequence} (Figure~\ref{fig:batch-scaling}; Appendix Table~\ref{tab:batch-scaling}).
 
 \begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{batch_scaling.pdf}
-\caption{\textbf{Concurrency scaling.} EdgeRock-4B with 32--512 active sequences on one Hopper 80GB GPU (BF16 weights and KV). Rates pool decode tokens and time across all 16 input/output pairs from 4K to 32K. \textbf{(a)} Aggregate throughput. \textbf{(b)} Mean rate per active sequence.}
+\caption{\textbf{Batch concurrency scaling (historical report grid).} EdgeRock-4B executing 32--512 concurrent sequences on one Hopper 80GB GPU, pooling subsequent decode tokens and decode wall time across all 16 input/output length pairs in $\{4\mathrm{K},8\mathrm{K},16\mathrm{K},32\mathrm{K}\}$. \textbf{(a)} Aggregate decode throughput. \textbf{(b)} Mean decode rate per active sequence.}
 \label{fig:batch-scaling}
 \end{figure}
 
 \FloatBarrier
-\subsection{Efficient decoding at short contexts}
+\subsection{Short-Context Decoding Efficiency}
 \label{sec:short}
 
-EdgeRock-4B reaches a decode rate of \textbf{\EdgeShortTPS{} tokens/s} at batch size $1$ and \textbf{\EdgeShortBatchTPS{} tokens/s} at batch size $512$ for 4K input and 2K output, excluding prefill. At batch size $1$, peak tensor allocation is \textbf{\EdgeShortMemory{}\,GiB} (Appendix Table~\ref{tab:short-scaling}).
-
+Bounded persistent history incurs minimal overhead at short sequence lengths. On the 4K-input, 2K-output workload (excluding prefill), EdgeRock-4B decodes at \textbf{\EdgeShortTPS{} tokens/s} at $B=1$ (with \textbf{\EdgeShortMemory{}\,GiB} peak allocated tensor memory) and scales to \textbf{\EdgeShortBatchTPS{} tokens/s} at $B=512$ (Appendix Table~\ref{tab:short-scaling}).
 
 \FloatBarrier
-\subsection{Memory known before reasoning starts}
+\subsection{Deterministic Memory, Release Qualification, and Adapter Boundaries}
 \label{sec:cache}
 
-In the batch runtime, each sequence carries \textbf{97.76\,MiB} of history, whether EdgeRock-4B reasons for 4K tokens or 256K (Table~\ref{tab:state-budget}). Its \textbf{72\,MiB} of attention KV is \textbf{99.1\%} smaller than Qwen3.5-4B's at 256K (Figure~\ref{fig:overview}b). On one Hopper 80GB GPU, a single 128K-input/128K-output request peaks at \textbf{\EdgeLongMemory{}\,GiB}, and 512 concurrent sequences need at most \textbf{\EdgeBatchMemory{}\,GiB} across all 16 workloads (Figure~\ref{fig:memory-capacity}).
+Because Tier-3 persistent history is fixed at $97.76\,\mathrm{MiB}$ per sequence under 16-bit recurrent storage (Table~\ref{tab:state-budget}), physical GPU allocation is invariant to sequence length at every concurrency level (Figure~\ref{fig:memory-capacity}b): a single 128K+128K request peaks at \textbf{\EdgeLongMemory{}\,GiB}, and 512 concurrent sequences peak at \textbf{\EdgeBatchMemory{}\,GiB} allocated ($66.97\,\mathrm{GiB}$ reserved) across all 16 long-generation workloads.
 
 \begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{memory_capacity.pdf}
-\caption{\textbf{GPU memory scaling.} Peak tensor allocation of EdgeRock-4B on one Hopper 80GB GPU, including weights, history, buffers, and workspace; the dashed line marks GPU capacity. \textbf{(a)} By batch size, at 4K input and 2K output. \textbf{(b)} By input length, with 32K output; allocation stays nearly flat at each batch size.}
+\caption{\textbf{Physical GPU memory scaling on one Hopper 80GB GPU.} Peak PyTorch allocated tensor memory (including weights, persistent history, I/O buffers, CUDA Graphs, and workspace; dashed line denotes 80GB HBM capacity). \textbf{(a)} Scaling with batch size at 4K input and 2K output. \textbf{(b)} Invariance to input length (4K--32K) with 32K output across batch sizes 32--512.}
 \label{fig:memory-capacity}
 \end{figure}
+
+\paragraph{Separation of historical report measurements and released runtime qualification.}
+In accordance with reproducible systems reporting, we distinguish two runtime revisions documented in Appendix~\ref{app:runtime}:
+\begin{enumerate}
+\item \textbf{Historical report configuration (Figures~\ref{fig:throughput}--\ref{fig:memory-capacity}, Tables~\ref{tab:peer-throughput}--\ref{tab:short-scaling}):} Measured prior to release unification using FP32 GDN recurrent storage at $B=1$, FP16 GDN storage at $B>1$, and pre-correction cuDNN SDPA local-ring decoding.
+\item \textbf{Released native CUDA runtime (\texttt{bf16\_non\_anchor}):} Unifies GDN recurrent-state storage to \textbf{BF16 across all batch sizes} (retaining FP32 state-update accumulation) and replaces non-deterministic cuDNN SDPA ring decoding with deterministic grouped \texttt{EFFICIENT\_ATTENTION} over zero-copy physical-ring KV views. On an H800 80GB GPU under independent-prefill 4K+2K qualification (no cross-request prompt sharing, end-to-end output tokens/s including prefill), median output throughput shifts from $230.385$ to $210.726$ output tokens/s ($-8.53\%$, $14.270\,\mathrm{GiB}$ peak allocated) at $B=1$ and from $8{,}270.370$ to $8{,}217.190$ output tokens/s ($-0.64\%$, $63.548\,\mathrm{GiB}$ peak allocated) at $B=512$, while producing bitwise-identical output token hashes across repeated trials (Appendix Table~\ref{tab:release-qualification}). Independent H100 SXM re-acceptance (\texttt{PyTorch 2.8.0+cu128}, CUDA~12.8; \texttt{2026-12-02}) measures $205.040$ output tokens/s ($14.270\,\mathrm{GiB}$ peak allocated) at $B=1$ and $8{,}026.025$ output tokens/s ($63.578\,\mathrm{GiB}$ allocated, $66.230\,\mathrm{GiB}$ reserved) at $B=512$ on 4K+2K, plus $16.000\,\mathrm{GiB}$ peak allocated ($208.54$ decode tokens/s) at $B=1$ 128K+4K (Appendix Table~\ref{tab:h100-reacceptance}).
+\end{enumerate}
+To complement synthetic shared-prompt benchmarks (\texttt{fixed\_shared}), the CLI benchmark harness (\texttt{run.py benchmark -\/-workload-mode}) supports \texttt{unique\_prompts} ($\texttt{k}=1$), \texttt{natural\_stop} (EOS-enabled), and \texttt{mixed\_length} request waves; on H100 SXM ($B=8$, 2K+512), these four modes measure $1{,}139.00$, $1{,}065.05$, $399.25$, and $335.97$ output tokens/s, respectively. Finally, external serving adapters (\texttt{vllm\_edgerock}, \texttt{sglang\_models}) execute TP=1 slot-indexed RMA kernels with FP32 GDN recurrent state ($\approx 121.76\,\mathrm{MiB}$/seq), uniform $W_l$ page tables, and prefix/radix caching and speculative decoding disabled, with H100 SXM deployment boundaries recorded in Appendix Table~\ref{tab:backend-matrix}.

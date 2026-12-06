@@ -1,0 +1,110 @@
+\section{Reference Training, Causal Attribution, and Serving Extensions}
+\label{app:extensions}
+
+This appendix specifies the mathematical formulations and verification invariants of the open-source P0--P3 modules implemented in \texttt{runtime/\allowbreak training/}, \texttt{runtime/\allowbreak diagnostics/}, \texttt{modeling\_\allowbreak edgerock.py}, \texttt{runtime/\allowbreak model/\allowbreak independent\_\allowbreak memory.py}, and \texttt{runtime/\allowbreak serving/}. As noted in Sections~\ref{sec:training}, \ref{sec:rma-extensions}, and~\ref{sec:limitations}, experimental architectural flags default to disabled on the frozen EdgeRock-4B checkpoint so checkpoint loading, binary state layout, and Hopper kernel hashes (\texttt{SOURCE.json}) remain strictly unchanged.
+
+\subsection{Post-Hoc Utility Proxies, Stage Curriculum, and Parameter-Matched Sidecars}
+\label{app:training-extensions}
+
+\paragraph{Causal post-hoc utility formulations (\texttt{compute\_posthoc\_utility}).}
+Given a valid token sequence of length $T$, let $q\in\{0,\ldots,T-1\}$ index supervised future query positions ($\texttt{labels}[q]\neq -100$) within block horizon $H_b$ (default $H_b=4$) after candidate $k$'s block $b(k)=\lfloor k/C\rfloor$, restricted strictly to non-local pairs satisfying $q-k\ge W_l$. Let $w_{q,k,g,h}$ denote head $h$'s normalized RMA attention probability on candidate $k$ in group $g(h)=g$ (including the null slot in the denominator) and let $|g_{q,h}|$ be the magnitude of the signed output gate. Four offline target modes are provided:
+\begin{enumerate}
+\item \textbf{Gate-weighted attention mass (\texttt{attention\_mass}):}
+$y_{k,g}=\sum_{q:\,q-k\ge W_l}\frac{1}{H_g}\sum_{h\in\mathcal H_g}|g_{q,h}|\,w_{q,k,g,h}$.
+\item \textbf{Value-norm-weighted attention (\texttt{value\_norm\_weighted\_attention}):}
+scales gate-weighted attention by the stored value norm,
+$y_{k,g}=\sum_{q:\,q-k\ge W_l}\|v_{k,g}\|_2\,\allowbreak\max_{h\in\mathcal H_g}\bigl(|g_{q,h}|\,w_{q,k,g,h}\bigr)$.
+\item \textbf{Exact leave-one-out read-vector sensitivity (\texttt{read\_vector\_sensitivity}):} Removing candidate $k$ from the normalized read $r_{q,h}=\sum_{j}w_{q,j,g,h}v_{j,g}$ shifts the read vector in closed form by $r_{q,h}-r_{q,h}^{(-k)}=\frac{w_{q,k,g,h}}{1-w_{q,k,g,h}}(v_{k,g}-r_{q,h})$, yielding
+\begin{equation}
+y_{k,g}=\sum_{q:\,q-k\ge W_l}\max_{h\in\mathcal H_g}\left(|g_{q,h}|\,\frac{w_{q,k,g,h}}{\max(1-w_{q,k,g,h},10^{-4})}\|v_{k,g}-r_{q,h}\|_2\right).
+\end{equation}
+\item \textbf{Counterfactual output KL (\texttt{counterfactual\_kl}):} For short calibration sequences, intervenes to exclude $(k,g)$ from layer $l$'s read bank and sums $\mathrm{KL}\bigl(p_\theta(\cdot\mid x_{\le q})\,\|\,p_\theta^{(-(k,g))}(\cdot\mid x_{\le q})\bigr)$ in FP64 across eligible future positions $q$.
+\end{enumerate}
+
+Table~\ref{tab:stage-recipes} lists the reference four-stage training configurations in \texttt{STAGE\_RECIPES}; in stage $\mathrm{RLVR}$, policy loss $\mathcal L_{\mathrm{PG}}=-\mathbb E[\hat A\,\bar\ell_{\mathrm{resp}}]$ with group-normalized verifiable reward advantages $\hat A=(R-\mu_R)/(\sigma_R+10^{-6})$ replaces $\mathcal L_{\mathrm{LM}}$ in Equation~\ref{eq:joint-loss}.
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Reference four-stage conversion curriculum (\texttt{runtime/training/stages.py}).}
+\label{tab:stage-recipes}
+\begin{tabularx}{\linewidth}{@{}llrrllY@{}}
+\toprule
+Stage & Backbone & Max len & $\lambda_{\mathrm{rank}}$ & Default LR & Utility proxy & Primary training objective\\
+\midrule
+$\mathrm{M0}$ & Frozen & 16,384 & $0.25$ & $2\times 10^{-4}$ & \texttt{attention\_mass} & Warm up $372.31\mathrm{M}$ RMA writer, scorer, projections, and gates\\
+$\mathrm{R}$ & Unfrozen & 65,536 & $0.10$ & $5\times 10^{-5}$ & \texttt{attention\_mass} & Joint long-context adaptation of GDN, SWA, MLP, and RMA\\
+$\mathrm{S}$ & Unfrozen & 32,768 & $0.10$ & $2\times 10^{-5}$ & \texttt{read\_vector\_sens.} & Supervised \texttt{<think>} reasoning and multimodal alignment\\
+$\mathrm{RLVR}$ & Unfrozen & 32,768 & $0.05$ & $1\times 10^{-6}$ & \texttt{attention\_mass} & Reward-weighted policy optimization + ranking regularization\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Exact integer parameter matching (\texttt{ParameterMatchedSidecarMLP}).}
+For any layer $l\in\mathcal L_{\mathrm{RMA}}$ whose active RMA module contains $P_l$ parameters ($P_l=46{,}538{,}784$ for EdgeRock-4B), \texttt{gdn\_swa\_param\_matched} disables RMA and wraps the layer's MLP with a parallel RMSNorm ($D$ parameters), a bias-free SwiGLU branch of intermediate width $D_{\mathrm{side}}=\lfloor(P_l-D)/(3D)\rfloor$ ($3DD_{\mathrm{side}}$ parameters, down-projection zero-initialized), and, if $r_l=(P_l-D)\bmod(3D)>0$, an inert zero-multiplied parameter vector of length $r_l$, guaranteeing exact integer parameter equality ($\sum_{l}(D+3DD_{\mathrm{side}}+r_l)=\sum_l P_l=372{,}310{,}272$) with zero persistent KV cache.
+
+\subsection{Four-Way Causal Attribution Rules for Variable Binding}
+\label{app:causal-rules}
+
+Given a variable-binding probe with tracked source positions $\mathcal P^*$, target token $y^+$, and distractor token $y^-$ (typically the initial/overwritten value), let $\Delta m(\mathcal I)=\ell_{y^+}(\mathcal I)-\ell_{y^-}(\mathcal I)$ denote the final-step logit margin under intervention $\mathcal I\in\{\text{base},\text{force},\text{mask},\text{ablate},\text{refresh}\}$. \texttt{run\_variable\_binding\_attribution} assigns failure modes deterministically:
+\begin{enumerate}
+\item \texttt{correct}: Baseline top-1 prediction equals $y^+$.
+\item \texttt{admission\_failure}: No $p\in\mathcal P^*$ survives in $\mathcal M_{b(T)}$ at query time under \text{base}, and oracle retention ($\text{force}: a_{p,g}\gets +10^6$ for $p\in\mathcal P^*$) increases margin ($\Delta m(\text{force})>\Delta m(\text{base})+10^{-5}$).
+\item \texttt{read\_gate\_closed}: Under \text{force}, $\max_{l,h}|g_{T,h}^{(l)}|\le 10^{-6}$ across all RMA layers.
+\item \texttt{write\_representation\_failure}: Under \text{force}, gates are open and $\mathcal P^*$ receives attention ($>10^{-4}$), yet pre-gate norm $\le 10^{-6}$ and zeroing written KV at $\mathcal P^*$ (\text{mask}) leaves margin unchanged ($|\Delta m(\text{force})-\Delta m(\text{mask})|\le 10^{-5}$).
+\item \texttt{read\_routing\_failure}: $\mathcal P^*$ survives under \text{force} with non-trivial KV, but query attention on $\mathcal P^*$ is $\le 10^{-4}$ or mean null-slot weight $\bar\alpha_0\ge 0.50$.
+\item \texttt{reasoning\_utilization\_failure}: Baseline retains and attends to $\mathcal P^*$ ($|\Delta m(\text{base})-\Delta m(\text{ablate})|>10^{-4}$), yet fails until local SWA state-refresh echoing (\text{refresh}) increases margin ($\Delta m(\text{refresh})>\Delta m(\text{base})+10^{-4}$).
+\end{enumerate}
+Cases with multiple simultaneous candidate faults or ambiguous shifts are labeled \texttt{insufficient\_evidence} rather than forced into a single-cause bucket.
+
+\subsection{Mathematical Specifications of Candidate P1--P2 Memory Mechanisms}
+\label{app:p1-p2-math}
+
+\paragraph{Capacity-aware null logit.}
+For group occupancy $n_g=\sum_{j=1}^{K}\mathbb I[\mathrm{pos}_{g,j}\ge 0]$, head $h$'s null logit is $\ell_{0,h}(n_g)=\mathbb I[n_g>0](\log n_g + b_h^{\mathrm{null}})$ ($b_h^{\mathrm{null}}$ zero-initialized). In the 4-split Triton decode kernel (\texttt{committed\_gqa}), split $s$ computes partial $(\mathrm{acc}_s, m_s, d_s)$ over its $256$-slot slice, and \texttt{\_read\_reduce} stabilizes log-sum-exp via $m^*=\max(\ell_{0,h}(n_g),\max_s m_s)$ and $\mathrm{den}=e^{\ell_{0,h}(n_g)-m^*}+\sum_s d_s e^{m_s-m^*}$.
+
+\paragraph{Quota, age-bias, feedback, and block-end admission.}
+(i) \emph{Associative static quota (\texttt{select\_quota\_topk}):} Deduplicates identical source positions, assigns the $K_{\mathrm{recent}}$ largest valid positions priority $10^{30}+t_i$, and fills the remaining $K-K_{\mathrm{recent}}$ slots by descending $a_i$ (automatically backfilling if valid records $<K$), preserving associativity for \texttt{exclusive\_prefix\_topk}. (ii) \emph{Linear age bias:} Replaces $a_i$ with $\tilde a_i=a_i+\lambda_{\mathrm{age}}t_i$; because $(a_i-\lambda_{\mathrm{age}}(t-t_i))-(a_j-\lambda_{\mathrm{age}}(t-t_j))=\tilde a_i-\tilde a_j$, current time $t$ cancels exactly, preserving equivalence between parallel prefix prefill and step-by-step decoding. (iii) \emph{Blockwise causal feedback EMA:} Tracks group-mean read attention $f_j\gets \rho f_j + (1-\rho)\bar w_j$ across decode steps in non-dataclass state attributes (\texttt{\_feedback\_ema}, \texttt{\_feedback\_base\_scores}) and rescores at block commits via $\tilde a_j^{(b+1)}=a_j^{\mathrm{base}}+\alpha_{\mathrm{fb}}f_j-\beta_{\mathrm{fb}}\frac{(b+1)C-t_j}{C}$. (iv) \emph{Block-end contextualized admission:} Buffers intra-block $u_t$ and computes $a_t$ at commit time from $u_t+\frac{1}{C}\sum_{\tau\in\mathcal B_b}u_\tau$ over completed blocks only, preventing cross-block future leakage.
+
+\paragraph{Heterogeneous layer schedules and conditional two-hop retrieval.}
+\texttt{make\_capacity\_schedule} shifts $\Delta=\min(W,K)/2=512$ slots between early ($\{3,7,11,15\}$) and late ($\{19,23,27,31\}$) RMA layers while holding $\sum_l W_l=\sum_l K_l=8{,}192$ ($72.00\,\mathrm{MiB}$ Tier-1 KV). Note that external vLLM/SGLang page tables require uniform $W_l$ across layers (\texttt{validate\_serving\_layer\_specs}), permitting heterogeneous $K_l$ while keeping $W_l$ constant. Under \texttt{two\_hop\_enabled}, given first-hop pre-gate output $r_t^{(1)}\in\mathbb R^{H\times d}$ and pre-rotary query $\bar q_{t,h}$, the second-hop query is $\bar q_{t,h}^{(2)}=\operatorname{RMS}_{\gamma_{Q2}}\!\bigl(\bar q_{t,h}+\eta_h[W_{\mathrm{up}}W_{\mathrm{down}}\operatorname{vec}(r_t^{(1)})]_h\bigr)$ ($W_{\mathrm{down}}\in\mathbb R^{256\times 4096}$, $W_{\mathrm{up}}\in\mathbb R^{4096\times 256}$ zero-initialized), rotated by $R(\mathbf p_t)$ to read $r_t^{(2)}$ from the identical committed bank $\mathcal M_{b(t)}$ and form $r_t=r_t^{(1)}+\gamma_h r_t^{(2)}$ ($\gamma_h=0$ at initialization). Hopper H100 SXM verification confirms Triton-vs-Torch BF16 parity for \texttt{capacity\_aware} ($\mathrm{prefill\_max\_diff}=0.0156$, $\mathrm{decode\_max\_diff}=0.0312$), single-commit state count $\texttt{total}=517$ under \texttt{two\_hop\_enabled}, $0.00000$ CUDA packed difference for the \texttt{identity} writer, and $72.00\,\mathrm{MiB}$ budget conservation under \texttt{early\_window\_late\_anchor}.
+
+\subsection{Full-Hybrid Prefix Snapshot and Transactional Speculative Protocols}
+\label{app:serving-protocols}
+
+Algorithm~\ref{alg:speculative-decode} specifies the transactional speculative decoding loop in \texttt{Transactional\allowbreak Speculative\allowbreak Decoder}. Both \texttt{Prefix\allowbreak Snapshot\allowbreak Cache} and \texttt{Transactional\allowbreak Speculative\allowbreak Decoder} share \texttt{snapshot\_\allowbreak hybrid\_\allowbreak cache} and \texttt{restore\_\allowbreak hybrid\_\allowbreak cache}, which serialize all 24 GDN states, chronologically unrolled SWA rings, and 8 RMA states (omitting pending buffers whenever $\forall l,\ \texttt{count}_l=0$). Verified invariants across $t\in\{C-1,C,C+1,2C-1,2C,2C+1\}$ guarantee exact bitwise state equivalence to ordinary greedy decoding and unbiased target distribution preservation under stochastic residual sampling.
+
+\begin{algorithm}[!htbp]
+\caption{Transactional speculative decoding step across GDN, SWA, and RMA commit boundaries}
+\label{alg:speculative-decode}
+\small
+\begin{algorithmic}[1]
+\Require Target model $F_\theta$, proposer $Q_\phi$, confirmed hybrid cache $\mathcal H_t$, last logits $\ell_t$, next position $\mathbf p_{t}$, draft budget $K$, PRNG $\mathcal G$
+\State $\mathcal S_t\gets\mathrm{SnapshotHybridCache}(\mathcal H_t,\ell_t,\mathbf p_t)$ \Comment{Omits $8\,\mathrm{MiB}$ pending RMA KV if $t\equiv 0\pmod C$}
+\State $\mathcal H_{\mathrm{ver}}\gets\mathrm{RestoreHybridCache}(\mathcal S_t)$
+\State $(\hat y_{1:K}, q_{1:K})\gets Q_\phi.\mathrm{Propose}(y_{<t}, K, \mathcal G)$
+\State $\ell^{\mathrm{ver}}_{1:K}\gets F_\theta\bigl(\hat y_{1:K}, \mathbf p_t + (0,\ldots,K-1), \mathcal H_{\mathrm{ver}}\bigr)$ \Comment{Executes causal RMA block commits if $t+i\equiv 0\pmod C$}
+\State $E\gets [\,]$;\quad $\mathrm{all\_acc}\gets\mathrm{true}$
+\For{$i=1,\ldots,K$}
+  \State Form target distribution $p_i$ from $(\ell_t\text{ if }i=1\text{ else }\ell^{\mathrm{ver}}_{i-1})$ with presence penalty over $y_{\mathrm{gen}}\Vert E$
+  \State Draw $u\sim\mathrm{Uniform}(0,1;\mathcal G)$ \Comment{PRNG $\mathcal G$ advances monotonically; never rolled back}
+  \If{$u < \min\bigl(1, p_i(\hat y_i)/q_i(\hat y_i)\bigr)$}
+    \State Append $\hat y_i$ to $E$;\quad \textbf{if} $\hat y_i\in\mathrm{EOS}$ \textbf{then} $\mathrm{all\_acc}\gets\mathrm{false}$;\ \textbf{break}
+  \Else
+    \State $\mathrm{all\_acc}\gets\mathrm{false}$;\quad Sample $y^{\mathrm{corr}}\sim \mathrm{Normalize}(\max(0,p_i-q_i);\mathcal G)$;\quad Append $y^{\mathrm{corr}}$ to $E$;\quad \textbf{break}
+  \EndIf
+\EndFor
+\If{$\mathrm{all\_acc}$ and remaining token budget $>K$}
+  \State Sample bonus token $y^{\mathrm{bonus}}\sim p_{K+1}(\ell^{\mathrm{ver}}_K;\mathcal G)$ and append to $E$
+\EndIf
+\If{$\mathrm{all\_acc}$ and no EOS/stop truncation}
+  \State $\mathcal H_{t+|E|}\gets \mathcal H_{\mathrm{ver}}$;\quad Advance $\mathcal H_{t+|E|}$ by $y^{\mathrm{bonus}}$ if $|E|=K+1$ \Comment{Fast-commit path}
+\Else
+  \State $\mathcal H_{\mathrm{cur}}\gets\mathrm{RestoreHybridCache}(\mathcal S_t)$ \Comment{Exact rollback of GDN, SWA ring, and RMA commits}
+  \State Replay $E[1:|E|-1]$ (and $E[|E|]$ if non-terminal) step-by-step on $\mathcal H_{\mathrm{cur}}$ to obtain $\mathcal H_{t+|E|},\ell_{t+|E|}$
+\EndIf
+\State \Return $E, \mathcal H_{t+|E|}, \ell_{t+|E|}, \mathbf p_t+|E|$
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Hopper H100 SXM serving verification (2026-12-02).}
+On H100 SXM ($B=1$, \texttt{fast} profile), \texttt{PrefixSnapshotCache} recorded $\texttt{prefix\_cache\_hits}=3$ across four growing turns ($15.51\,\mathrm{GiB}$ peak allocated) with verbatim reply parity, and reduced HTTP/SSE request latency on a $1{,}632$-token prompt ($145$ completion tokens) from $6.1043\,\mathrm{s}$ to $4.8438\,\mathrm{s}$ ($1.26\times$ speedup; SSE $4.4543\,\mathrm{s}$ with complete \texttt{[DONE]} and identical \texttt{391} output). Under transactional $n$-gram speculative decoding ($\texttt{draft\_k}=3$, \texttt{-\/-speculative-measure-baseline}) on \texttt{Compute 17 * 23.}, the model emitted \texttt{\textbackslash boxed\{391\}} with $34.04\%$ acceptance ($32/94$ evaluated draft tokens), $1.48$ mean emitted tokens/step, $5$ fast commits, $213.0\,\mathrm{MiB}$ ($223{,}398{,}300\,\mathrm{B}$) managed workspace, $312.2\,\mathrm{MiB}$ ($327{,}380{,}992\,\mathrm{B}$) CUDA peak increment, and $13.83\,\mathrm{GiB}$ peak allocated. Crucially, \textbf{no net wall-clock speedup} was achieved on this short prompt ($9.471\,\mathrm{s}$ speculative wall time for $99$ emitted tokens vs.\ $7.142\,\mathrm{s}$ ordinary baseline for $189$ emitted tokens; $\texttt{net\_speedup\_achieved}=\texttt{null}$, with Equation~\ref{eq:speculative-speedup} LHS $0.130 >$ RHS $0.055$), confirming that without trained draft/MTP weights or repetitive output, snapshot/verify/replay overhead outweighs $n$-gram acceptance.

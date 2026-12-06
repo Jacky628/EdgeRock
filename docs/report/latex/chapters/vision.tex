@@ -1,16 +1,16 @@
 \Needspace{17\baselineskip}
-\subsection{Vision retained at constant memory}
+\subsection{Multimodal Visual Reasoning Under Constant Memory}
 \label{sec:vision}
 
-EdgeRock-4B extends its constant-memory design to text-and-image reasoning. Across six visual benchmarks covering perception, chart and diagram understanding, and visual question answering, it reaches an \textbf{84.9\%} equal-weight mean answer-level accuracy, compared with 89.1\% for Qwen3.5-4B, retaining 95.3\% (Table~\ref{tab:visual-results}).
+EdgeRock-4B processes interleaved visual and textual tokens within the same fixed-capacity decoder state using 3D multimodal rotary coordinates. Across six established single-image visual understanding benchmarks spanning perception, hallucination resistance, chart parsing, and scientific diagram reasoning, EdgeRock-4B achieves an \textbf{84.9\%} equal-weight mean answer-level accuracy versus \textbf{89.1\%} for Qwen3.5-4B, corresponding to a \textbf{95.3\%} mean score ratio (Table~\ref{tab:visual-results}; standard MME perception/cognition point totals appear in Appendix~\ref{app:protocol}). We note an explicit scope boundary on these multimodal results: all six benchmarks evaluate single-image or moderate-length visual prompts; they confirm that staged conversion preserves visual-language alignment without catastrophic forgetting, but do not by themselves establish anchor-bank slot allocation under long-horizon multi-image, video, or continuous GUI agent streams where dense visual patches compete directly with distant textual constraints for the $K=1{,}024$ RMA slots.
 
 \begin{table}[!htbp]
 \centering
-\caption{Visual answer-level accuracy (\%), including MME. Retained gives EdgeRock-4B as a percentage of Qwen3.5-4B. Appendix~\ref{app:protocol} gives standard MME points.}
+\caption{Single-image visual question-answering accuracy (\%), including MME answer-level accuracy. Score ratio gives EdgeRock-4B as a percentage of Qwen3.5-4B. Standard MME category points and MMBench circular accuracy are reported in Appendix~\ref{app:protocol}.}
 \label{tab:visual-results}
 \begin{tabularx}{\linewidth}{@{}Yrrr@{}}
 \toprule
-Benchmark & EdgeRock-4B & Qwen3.5-4B & Retained (\%)\\
+Benchmark & EdgeRock-4B & Qwen3.5-4B & Score ratio (\%)\\
 \midrule
 MMBench EN~\cite{mmbench} & 88.3 & 90.1 & 98.0 \\
 MMBench CN~\cite{mmbench} & 89.0 & 91.4 & 97.4 \\
@@ -23,4 +23,3 @@ Equal-weight mean & 84.9 & 89.1 & 95.3 \\
 \bottomrule
 \end{tabularx}
 \end{table}
-

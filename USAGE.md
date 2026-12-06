@@ -100,15 +100,24 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 
 The server supports `GET /v1/models`, text chat completions, SSE streaming, and token usage. It serializes generation calls; native frameworks provide scheduling for concurrent independent API requests. The batch endpoint at `/` accepts a `messages` array or a `prompts` array.
 
-## Precision profiles
+## Precision profiles and memory accounting
 
-| Profile | Weights / MLP / output head | Local and anchor KV | GDN decode state storage | GDN updates / normalization / gates |
+| Profile / Path | Weights / MLP / output head | Local and anchor KV | GDN decode state storage | GDN updates / normalization / gates |
 | --- | --- | --- | --- | --- |
-| `fast`, batch size 1 | BF16, unquantized | BF16 | FP32 | FP32 |
-| `fast`, batch size 32 / 64 / 128 / 256 / 320 / 512 | BF16, unquantized | BF16 | FP16 | FP32 |
-| `reference`, CUDA BF16 | BF16, unquantized | BF16 | FP32 | FP32 |
+| `fast`, `--backend cuda` (all batch sizes: 1 / 32 / 64 / 128 / 256 / 320 / 512) | BF16, unquantized | BF16 | BF16 (`bf16_non_anchor`) | FP32 |
+| `reference`, `--backend cuda` | BF16, unquantized | BF16 | BF16 (`bf16_non_anchor`) | FP32 |
+| `--backend torch` (CUDA / CPU) | BF16 (CUDA) / FP32 (CPU) | BF16 / FP32 | FP32 | FP32 |
+| Native serving adapters (`vllm_edgerock`, `sglang_models`) | BF16, unquantized | BF16 | FP32 (`--mamba-ssm-cache-dtype float32`) | FP32 |
 
-`fast` uses FP16 GDN decode state storage for batches above one, with FP32 updates, normalization, and gates. For batches above one, prefill stores its recurrent state in BF16 and converts it to FP16 before decode graph capture or slot refill; recurrent updates and accumulation remain FP32 throughout. Batch size 1 and `reference` retain FP32 state storage during both prefill and decode. The profile enables the selected BF16 optimizations and, at batch size 512, shared packed-weight storage. `reference` retains reference local-attention arithmetic and FP32 state storage. Both profiles use BF16 MLP computation without INT8 quantization. The report uses the fast profile; all history remains on the GPU, and decoding is not speculative.
+`install_inference()` in `runtime/model/inference_kernels.py` sets `model.config.gdn_recurrent_state_storage = 'bf16_non_anchor'`, storing GDN recurrent state in BF16 across **all** batch sizes in `--backend cuda` (`fast` and `reference`) while keeping recurrent updates, normalization, and gates in FP32 (matching `docs/runtime.md`). Historical report tables that list FP32 at batch size 1 and FP16 at batch size $>1$ reflect an earlier pre-release storage layout; in the released runtime, `bf16_non_anchor` is unified across all CUDA batch sizes, and batch size 512 additionally enables shared packed-weight storage (`b512_share_bf16_weights`, saving 4.95 GiB).
+
+Per-sequence constant $O(1)$ persistent state is reported at four distinct accounting levels (`python -I run.py audit`):
+- **72.00 MiB/seq (`75,497,472` B)**: Configured attention KV upper bound across 8 SWA+RMA layers (`W = 1,024` local window + `K = 1,024` committed anchors + `C = 256` pending candidates $= 2,304$ slots/layer).
+- **71.97 MiB/seq (`75,464,704` B pure KV / `75,472,888` B with SWA ring mask)**: Actual decode-step attention KV payload (`W - 1 = 1,023` cached local ring slots + `1,024` committed anchors + `256` pending candidates).
+- **97.76 MiB/seq (`102,506,680` B)**: Full persistent history per sequence (`71.97 MiB` attention KV payload + `24.00 MiB` GDN recurrent state in BF16 + `1.50 MiB` GDN conv1d state + `0.289 MiB` metadata and counters).
+- **Device allocation (`allocated_mib` / `reserved_mib`)**: Total PyTorch CUDA allocator footprint including model weights (`~8.91 GiB`), workspace buffers, and CUDA Graph pools.
+
+The technical report gives EdgeRock-4B AIME 2025 and 2026 pass@1 scores of 77.4% and 84.6%. Its Qwen3.5-4B comparison scores are 80.8% and 87.9%. These are historical results. To report scores for another checkpoint, retain the evaluation protocol, question and attempt identities, generated answers and scoring output. See the [published results and aggregation method](docs/results.md).
 
 ## Reproduce fixed-length performance workloads
 
@@ -135,9 +144,15 @@ The fixed-length single-request benchmark uses the selected output-head/sampling
 
 `decode_tokens_per_second` excludes prefill and the first token of each response. `end_to_end_output_tokens_per_second` counts all generated output tokens and includes prefill **time**, but never input tokens. Loading, warmup, tokenization, and text decoding are outside these timings. [Complete workload grid and results](docs/runtime.md).
 
+## Native single-request text generation
+
+Use `--batch 1 --prefix-cache` with `demo`, `generate` or `serve` to reuse text prefixes within one Engine. Set `--prefix-cache-max-bytes` to limit resident snapshot tensor bytes and `--prefix-cache-stride` to store intermediate prefixes. Model instances have independent cache namespaces. After an external weight update that bypasses PyTorch version tracking, call `invalidate_model_prefix_cache(model)` before serving the next request.
+
+Use `--speculative-draft-k 3` to enable n-gram proposals. Add `--speculative-measure-baseline` to time an additional ordinary generation with matching sampling settings and initial cache contents. The receipt reports wall time, emitted tokens and a managed tensor memory estimate. CUDA runs also report allocator measurements. On H100 SXM (`2026-12-02` acceptance), `B=1` prefix caching achieved `3/3` multi-turn hits and a `1.26×` HTTP/SSE speedup (`6.104 s -> 4.844 s` on `1,632` prompt tokens), whereas transactional `draft_k=3` n-gram speculation on a short math prompt (`Compute 17 × 23.`) produced **no net speedup** (`9.471 s` vs. `7.142 s` ordinary baseline; `34.04%` acceptance, `1.48` mean emitted tokens, `213.0 MiB` managed workspace, `312.2 MiB` CUDA peak increment, `13.83 GiB` peak allocated). See [docs/runtime.md](docs/runtime.md).
+
 ## Native serving frameworks
 
-Use separate environments for vLLM and SGLang and retain each framework's dependencies. The adapters implement fixed-memory state in request slots, on one GPU with tensor-parallel size one. Prefix caching and speculative decoding remain disabled. These are separate serving implementations from the report's specialized CUDA runtime.
+Use separate environments for vLLM and SGLang and retain each framework's dependencies. The adapters implement fixed-memory state in request slots, on one GPU with tensor-parallel size one. Prefix caching and speculative decoding remain disabled. Use the native Engine for shared SWA writer projections, feedback or block-end admission. The external adapters have their own runtime and state layout.
 
 ### vLLM
 
@@ -157,6 +172,8 @@ VLLM_PLUGINS=edgerock vllm serve "$PWD/checkpoints/EdgeRock-4B" \
 ```
 
 The `edgerock` plugin uses BF16 MLP execution and FP32 recurrent state.
+
+> **PyPI `vllm==0.28.0 / 0.29.0` note (`2026-12-02` H100 SXM acceptance):** Upstream `Qwen3_5ForCausalLM` in PyPI `vllm 0.28.0` and `0.29.0` (`PyTorch 2.13.0+cu130`, `Transformers 5.16.1`) exhibits a GDN decode-state corruption regression under `--compilation-config '{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY",...}'` (reproducible even when `EdgeRockMemory` and `EdgeRockDecoderLayer` are removed). When using PyPI `vllm 0.28/0.29`, omit `--compilation-config` and pass `--enforce-eager` instead (verified 100% greedy token parity with native EdgeRock and `BS=1/3/8` slot reuse; standalone `EdgeRockMemory` SM90 CUDA Graph + `PAD_SLOT_ID=-1` passes with `0.0` max diff).
 
 ### SGLang
 
@@ -179,6 +196,8 @@ SGLANG_EXTERNAL_MODEL_PACKAGE=sglang_models python -m sglang.launch_server \
 
 Set request and Mamba-slot capacities together: anchor-state allocation follows Mamba-slot capacity. These framework paths have been exercised with complete EOS-terminated answers, concurrent requests, and slot reuse. The report's long-generation measurements come from the specialized runtime above.
 
+> **CUDA 12.8 host note (`2026-12-02` H100 SXM acceptance):** Installing SGLang `0.5.20` on CUDA 12.8 hosts may require `--prerelease=allow` and `setuptools wheel`; when launching `sglang.launch_server`, set `SGLANG_ENABLE_JIT_DEEPGEMM=0` (skips FP8-only DeepGEMM JIT requiring NVCC `>= 12.9`). With `--cuda-graph-bs-decode 1 2 4` and `--attention-backend fa3`, `BS=1`, `BS=3 -> 4` padded CUDA Graph, and `8`-way slot reuse all match native EdgeRock greedy token outputs.
+
 ## Evaluation
 
 Download evaluation inputs and the visual frontend into the checkpoint directory, then install the evaluation dependencies:
@@ -197,6 +216,18 @@ python -I run.py evaluate --model checkpoints/EdgeRock-4B \
 python -I run.py status --output outputs/text
 python -I run.py score --model checkpoints/EdgeRock-4B --output outputs/text
 ```
+
+> **Vision dependency & CPU worker sizing:** `--suite vision` requires `torchvision` matching your installed PyTorch build (e.g., `torchvision==0.23.0+cu128` installed with `--no-deps` on `PyTorch 2.8.0+cu128`) because `Qwen3VLVideoProcessor` imports `torchvision` inside `AutoProcessor.from_pretrained`. On lower-core hosts (such as 16 vCPU machines), pass `--cpu-workers 8` or `--cpu-workers 16`: DuckDB threads, scoring pool workers, and external verifier pools (`verifier_worker_counts`) scale down automatically (and verifier pools are skipped for `vision` and `memory`).
+
+The synthetic text stress suite runs through the evaluation worker and scorer. For example:
+
+```bash
+python -I run.py evaluate --suite stress --model checkpoints/EdgeRock-4B \
+  --backend torch --device cpu --batch 1 --limit-per-source 2 --cpu-workers 1 \
+  --sources semantic_paraphrase --seq-len 256 --max-new-tokens 8 --output outputs/stress-smoke
+```
+
+Use `--stress-input` to evaluate a generated JSONL file. The generator provides separate controls for facts, updates, distractors, task switches and patch descriptions. Formal evaluation records the actual prompt token count including the chat template. It retains the full question when it exceeds the requested length. Task switching uses one text prompt, and the multimodal competition track uses textual patch descriptions. The abstention track includes answerable controls with the same context identity.
 
 Use a fresh output directory for each evaluation. `--generate-only` stops after response generation; `score` runs CPU verification on existing fragments. `--sources` selects benchmarks, and `--k` overrides the automatic repetition count. The report's text settings are temperature 0.6, top-p 0.95, top-k 20, presence penalty 0, seed 20260923, and a 131,072-token response cap. Automatic repetition is 64 responses for sources below 100 questions, 16 for 100–10,000, and one above 10,000. Visual and memory diagnostics use reference arithmetic.
 
