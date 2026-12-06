@@ -9,3 +9,5 @@ build/
 .pytest_cache/
 .superpowers/
 .local-archive/
+docs/paper/arxiv_submission.tar.gz
+docs/paper/ARXIV_METADATA.txt

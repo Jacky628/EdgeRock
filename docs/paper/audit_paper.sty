@@ -5,44 +5,33 @@
 \anonymousfalse
 
 \RequirePackage[T1]{fontenc}
-\IfFileExists{newtxtext.sty}{%
-  \RequirePackage{newtxtext,newtxmath}%
-}{%
-  \RequirePackage{mathptmx}%
-  \RequirePackage[scaled=0.90]{helvet}%
-}
+\RequirePackage{lmodern}
+\RequirePackage{mathptmx}
+\RequirePackage[scaled=0.90]{helvet}
 \RequirePackage[left=21mm,right=21mm,top=23mm,bottom=23mm,headheight=14pt,headsep=12pt]{geometry}
 \RequirePackage{amsmath,amssymb,amsthm,mathtools,booktabs,tabularx,array,multirow}
 \RequirePackage{graphicx,xcolor,hyperref,caption,enumitem,microtype,titlesec,placeins,needspace,fancyhdr,float}
 
-\IfFileExists{algorithm.sty}{%
-  \RequirePackage{algorithm}%
-}{%
-  \floatstyle{ruled}%
-  \newfloat{algorithm}{htbp}{loa}%
-  \floatname{algorithm}{Algorithm}%
-}
+\floatstyle{ruled}
+\newfloat{algorithm}{htbp}{loa}
+\floatname{algorithm}{Algorithm}
 \newcounter{algline}
 \newcounter{algindent}
 \newcommand{\alglead}{\noindent\makebox[1.8em][r]{\footnotesize\arabic{algline}:}\hspace{0.6em}\ifnum\value{algindent}>0\hspace*{\numexpr\value{algindent}*14\relax pt}\fi}
-\IfFileExists{algpseudocode.sty}{%
-  \RequirePackage{algpseudocode}%
-}{%
-  \providecommand{\Require}{\par\noindent\textbf{Require:} }%
-  \providecommand{\Ensure}{\par\noindent\textbf{Ensure:} }%
-  \providecommand{\Comment}[1]{\hfill$\triangleright$~\textit{##1}}%
-  \providecommand{\State}{\par\stepcounter{algline}\alglead}%
-  \providecommand{\If}[1]{\par\stepcounter{algline}\alglead\textbf{if} ##1 \textbf{then}\stepcounter{algindent}}%
-  \providecommand{\ElsIf}[1]{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{else if} ##1 \textbf{then}\stepcounter{algindent}}%
-  \providecommand{\Else}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{else}\stepcounter{algindent}}%
-  \providecommand{\EndIf}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end if}}%
-  \providecommand{\For}[1]{\par\stepcounter{algline}\alglead\textbf{for} ##1 \textbf{do}\stepcounter{algindent}}%
-  \providecommand{\EndFor}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end for}}%
-  \providecommand{\While}[1]{\par\stepcounter{algline}\alglead\textbf{while} ##1 \textbf{do}\stepcounter{algindent}}%
-  \providecommand{\EndWhile}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end while}}%
-  \providecommand{\Return}{\textbf{return} }%
-  \newenvironment{algorithmic}[1][0]{\setcounter{algline}{0}\setcounter{algindent}{0}\parskip=1.5pt\parindent=0pt}{\par}%
-}
+\providecommand{\Require}{\par\noindent\textbf{Require:} }
+\providecommand{\Ensure}{\par\noindent\textbf{Ensure:} }
+\providecommand{\Comment}[1]{\hfill$\triangleright$~\textit{#1}}
+\providecommand{\State}{\par\stepcounter{algline}\alglead}
+\providecommand{\If}[1]{\par\stepcounter{algline}\alglead\textbf{if} #1 \textbf{then}\stepcounter{algindent}}
+\providecommand{\ElsIf}[1]{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{else if} #1 \textbf{then}\stepcounter{algindent}}
+\providecommand{\Else}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{else}\stepcounter{algindent}}
+\providecommand{\EndIf}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end if}}
+\providecommand{\For}[1]{\par\stepcounter{algline}\alglead\textbf{for} #1 \textbf{do}\stepcounter{algindent}}
+\providecommand{\EndFor}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end for}}
+\providecommand{\While}[1]{\par\stepcounter{algline}\alglead\textbf{while} #1 \textbf{do}\stepcounter{algindent}}
+\providecommand{\EndWhile}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end while}}
+\providecommand{\Return}{\textbf{return} }
+\newenvironment{algorithmic}[1][0]{\setcounter{algline}{0}\setcounter{algindent}{0}\parskip=1.5pt\parindent=0pt}{\par}
 
 \theoremstyle{plain}
 \newtheorem{proposition}{Proposition}[section]
