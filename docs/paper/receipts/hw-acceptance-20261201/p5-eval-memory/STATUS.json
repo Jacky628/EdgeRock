@@ -1,0 +1,67 @@
+{
+  "status": "COMPLETE",
+  "suite": "memory",
+  "expected": 2,
+  "observed": 2,
+  "sources": {
+    "structured_memory": {
+      "exact_match": 0.75,
+      "all_queries_correct": 0.0,
+      "parsed_query_fraction": 1.0,
+      "tasks": {
+        "state_update": {
+          "contexts": 2,
+          "query_accuracy": 0.75,
+          "all_four_correct": 0.0
+        }
+      },
+      "paired_queries": {
+        "answer_changed": {
+          "pairs": 4,
+          "both_correct": 0.75
+        }
+      },
+      "attempts": 2,
+      "mean_generated_tokens": 349.5,
+      "cap_hit_rate": 0.0,
+      "eos_rate": 1.0,
+      "confidence_interval": {
+        "cluster_key": "pair_id",
+        "weighting": "observation",
+        "point_metric": "exact_match",
+        "strata_key": null,
+        "estimable": false,
+        "mean": 0.75,
+        "std_error": 0.0,
+        "ci_lower": 0.75,
+        "ci_upper": 0.75,
+        "n_clusters": 1,
+        "n_observations": 2,
+        "unreliable_single_cluster": true
+      }
+    }
+  },
+  "seconds": 0.8535699844360352,
+  "protocol": {
+    "suite": "memory",
+    "questions": 2,
+    "expected": 2,
+    "source_counts": {
+      "structured_memory": 2
+    },
+    "samples": {
+      "structured_memory": 1
+    },
+    "source_size_basis": {
+      "structured_memory": 256
+    },
+    "subset": true,
+    "k_override": null,
+    "gpus": "0",
+    "batch": 1,
+    "profile": "reference",
+    "max_new_tokens": 1024,
+    "seed": 2026091707
+  },
+  "cpu_verifier_revision": "cpu_first_typed_tristate_final_answer_equivalence_v43"
+}

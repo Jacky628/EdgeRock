@@ -1,0 +1,29 @@
+{
+  "suite": "vision",
+  "questions": 4,
+  "expected": 4,
+  "source_counts": {
+    "chartqa": 2,
+    "ai2d": 2
+  },
+  "samples": {
+    "chartqa": 1,
+    "ai2d": 1
+  },
+  "source_size_basis": {
+    "ocrbench": 1000,
+    "ai2d": 3088,
+    "chartqa": 2500,
+    "mmbench_en": 4377,
+    "mmbench_cn": 4329,
+    "mme": 2374,
+    "pope": 9000
+  },
+  "subset": true,
+  "k_override": null,
+  "gpus": "0",
+  "batch": 128,
+  "profile": "reference",
+  "max_new_tokens": 32768,
+  "seed": 20260912
+}

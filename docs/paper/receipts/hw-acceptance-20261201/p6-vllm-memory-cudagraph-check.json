@@ -1,0 +1,20 @@
+{
+  "status": "PASSED",
+  "batch_size": 4,
+  "state_indices": [
+    1,
+    2,
+    3,
+    -1
+  ],
+  "valid_rows_max_diff_vs_eager": 0.0,
+  "slot_totals_after_replay": [
+    0,
+    301,
+    301,
+    301,
+    0
+  ],
+  "slot0_untouched": true,
+  "slot4_untouched": true
+}

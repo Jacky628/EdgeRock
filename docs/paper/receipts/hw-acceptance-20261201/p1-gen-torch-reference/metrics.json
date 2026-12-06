@@ -1,0 +1,24 @@
+{
+  "backend": "torch",
+  "model_load_seconds": 6.6628460821229964,
+  "operators": {
+    "backend": "torch",
+    "dtype": "torch.bfloat16",
+    "recurrent_state": "float32",
+    "gdn_norm_classes": [
+      "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5RMSNormGated"
+    ]
+  },
+  "initial_prefill_seconds": 1.035167948110029,
+  "refill_prefill_seconds": 0.0,
+  "time_to_first_token_seconds": 1.0755023250821978,
+  "decode_seconds": 14.64457028801553,
+  "decode_tokens_per_second": 11.744967357680492,
+  "decode_useful_token_events": 172,
+  "generation_wall_seconds": 15.679738236125559,
+  "total_useful_generated_tokens": 173,
+  "refilled": 0,
+  "peak_allocated_gib": 8.83399248123169,
+  "peak_reserved_gib": 8.888671875,
+  "stream_committed_groups": 1
+}

@@ -1,0 +1,138 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{audit_paper}[2026/12/06 Independent research preprint style]
+
+\newif\ifanonymous
+\anonymousfalse
+
+\RequirePackage[T1]{fontenc}
+\IfFileExists{newtxtext.sty}{%
+  \RequirePackage{newtxtext,newtxmath}%
+}{%
+  \RequirePackage{mathptmx}%
+  \RequirePackage[scaled=0.90]{helvet}%
+}
+\RequirePackage[left=21mm,right=21mm,top=23mm,bottom=23mm,headheight=14pt,headsep=12pt]{geometry}
+\RequirePackage{amsmath,amssymb,amsthm,mathtools,booktabs,tabularx,array,multirow}
+\RequirePackage{graphicx,xcolor,hyperref,caption,enumitem,microtype,titlesec,placeins,needspace,fancyhdr,float}
+
+\IfFileExists{algorithm.sty}{%
+  \RequirePackage{algorithm}%
+}{%
+  \floatstyle{ruled}%
+  \newfloat{algorithm}{htbp}{loa}%
+  \floatname{algorithm}{Algorithm}%
+}
+\newcounter{algline}
+\newcounter{algindent}
+\newcommand{\alglead}{\noindent\makebox[1.8em][r]{\footnotesize\arabic{algline}:}\hspace{0.6em}\ifnum\value{algindent}>0\hspace*{\numexpr\value{algindent}*14\relax pt}\fi}
+\IfFileExists{algpseudocode.sty}{%
+  \RequirePackage{algpseudocode}%
+}{%
+  \providecommand{\Require}{\par\noindent\textbf{Require:} }%
+  \providecommand{\Ensure}{\par\noindent\textbf{Ensure:} }%
+  \providecommand{\Comment}[1]{\hfill$\triangleright$~\textit{##1}}%
+  \providecommand{\State}{\par\stepcounter{algline}\alglead}%
+  \providecommand{\If}[1]{\par\stepcounter{algline}\alglead\textbf{if} ##1 \textbf{then}\stepcounter{algindent}}%
+  \providecommand{\ElsIf}[1]{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{else if} ##1 \textbf{then}\stepcounter{algindent}}%
+  \providecommand{\Else}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{else}\stepcounter{algindent}}%
+  \providecommand{\EndIf}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end if}}%
+  \providecommand{\For}[1]{\par\stepcounter{algline}\alglead\textbf{for} ##1 \textbf{do}\stepcounter{algindent}}%
+  \providecommand{\EndFor}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end for}}%
+  \providecommand{\While}[1]{\par\stepcounter{algline}\alglead\textbf{while} ##1 \textbf{do}\stepcounter{algindent}}%
+  \providecommand{\EndWhile}{\addtocounter{algindent}{-1}\par\stepcounter{algline}\alglead\textbf{end while}}%
+  \providecommand{\Return}{\textbf{return} }%
+  \newenvironment{algorithmic}[1][0]{\setcounter{algline}{0}\setcounter{algindent}{0}\parskip=1.5pt\parindent=0pt}{\par}%
+}
+
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}[section]
+\newtheorem{theorem}{Theorem}[section]
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}[section]
+
+\definecolor{Blue}{HTML}{1F5AA6}
+\definecolor{MutedGray}{HTML}{555B66}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=Blue,
+  citecolor=Blue,
+  urlcolor=Blue
+}
+
+\captionsetup{font=small,labelfont=bf,labelsep=colon,skip=5pt,singlelinecheck=false}
+\captionsetup[table]{position=top}
+
+\setlength{\parindent}{1em}
+\setlength{\parskip}{2pt}
+\setlength{\emergencystretch}{1.5em}
+\setlength{\textfloatsep}{11pt plus 2pt minus 2pt}
+\setlength{\intextsep}{9pt plus 2pt minus 2pt}
+\setlength{\floatsep}{9pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{.9}
+\renewcommand{\bottomfraction}{.8}
+\renewcommand{\textfraction}{.08}
+\renewcommand{\floatpagefraction}{.75}
+\setcounter{topnumber}{3}
+\setcounter{bottomnumber}{2}
+\setcounter{totalnumber}{5}
+
+\makeatletter
+\setlength{\@fptop}{0pt}
+\setlength{\@fpsep}{10pt}
+\setlength{\@fpbot}{0pt plus 1fil}
+\makeatother
+
+\setlist{nosep,leftmargin=1.3em}
+\renewcommand{\arraystretch}{1.10}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\widowpenalty=10000
+\clubpenalty=10000
+
+\titleformat{\section}{\large\bfseries}{\thesection}{.65em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{.65em}{}
+\titleformat{\subsubsection}{\normalsize\itshape}{\thesubsubsection}{.65em}{}
+\titlespacing*{\section}{0pt}{11pt plus 2pt minus 2pt}{5pt}
+\titlespacing*{\subsection}{0pt}{8pt plus 2pt minus 2pt}{3pt}
+\titlespacing*{\subsubsection}{0pt}{6pt}{2pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\ifanonymous
+  \fancyhead[L]{\footnotesize\color{MutedGray}Anonymous submission}
+\else
+  \fancyhead[L]{\footnotesize\color{MutedGray}Preprint}
+\fi
+\fancyhead[R]{\footnotesize\color{MutedGray}Auditing and Extending Constant-Memory Hybrid Reasoning Models}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\fancypagestyle{firstpage}{%
+  \fancyhf{}%
+  \fancyfoot[C]{\small\thepage}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\footrulewidth}{0pt}%
+}
+
+\newcommand{\maketitlebar}[3]{%
+  \thispagestyle{firstpage}%
+  \noindent\rule{\linewidth}{2.2pt}\par
+  \vspace{8pt}
+  \begin{center}
+    {\Large\bfseries #1\par}
+  \end{center}
+  \vspace{4pt}
+  \noindent\rule{\linewidth}{0.8pt}\par
+  \vspace{8pt}
+  \begin{center}
+    #2
+    \par\vspace{4pt}
+    #3
+  \end{center}
+  \vspace{6pt}
+}
+
+\graphicspath{{figures/}}
+\hyphenation{EdgeRock Table token tokens}

@@ -1,0 +1,139 @@
+{
+  "architecture": {
+    "batch_size": 1,
+    "rma_parameters": {
+      "q_k_v_o": 209715200,
+      "writer": 157286400,
+      "scorer": 5251072,
+      "norms_and_gates": 57600,
+      "two_hop": 0,
+      "total": 372310272,
+      "per_layer": {
+        "q_k_v_o": 26214400,
+        "writer": 19660800,
+        "scorer": 656384,
+        "norms_and_gates": 7200,
+        "two_hop": 0,
+        "total": 46538784
+      },
+      "by_layer": {
+        "3": {
+          "q_k_v_o": 26214400,
+          "writer": 19660800,
+          "scorer": 656384,
+          "norms_and_gates": 7200,
+          "two_hop": 0,
+          "total": 46538784
+        },
+        "7": {
+          "q_k_v_o": 26214400,
+          "writer": 19660800,
+          "scorer": 656384,
+          "norms_and_gates": 7200,
+          "two_hop": 0,
+          "total": 46538784
+        },
+        "11": {
+          "q_k_v_o": 26214400,
+          "writer": 19660800,
+          "scorer": 656384,
+          "norms_and_gates": 7200,
+          "two_hop": 0,
+          "total": 46538784
+        },
+        "15": {
+          "q_k_v_o": 26214400,
+          "writer": 19660800,
+          "scorer": 656384,
+          "norms_and_gates": 7200,
+          "two_hop": 0,
+          "total": 46538784
+        },
+        "19": {
+          "q_k_v_o": 26214400,
+          "writer": 19660800,
+          "scorer": 656384,
+          "norms_and_gates": 7200,
+          "two_hop": 0,
+          "total": 46538784
+        },
+        "23": {
+          "q_k_v_o": 26214400,
+          "writer": 19660800,
+          "scorer": 656384,
+          "norms_and_gates": 7200,
+          "two_hop": 0,
+          "total": 46538784
+        },
+        "27": {
+          "q_k_v_o": 26214400,
+          "writer": 19660800,
+          "scorer": 656384,
+          "norms_and_gates": 7200,
+          "two_hop": 0,
+          "total": 46538784
+        },
+        "31": {
+          "q_k_v_o": 26214400,
+          "writer": 19660800,
+          "scorer": 656384,
+          "norms_and_gates": 7200,
+          "two_hop": 0,
+          "total": 46538784
+        }
+      },
+      "num_rma_layers": 8
+    },
+    "memory_ledger": {
+      "attention_kv_config_bound_bytes": 75497472,
+      "attention_kv_config_bound_mib": 72.0,
+      "decode_kv_payload_bytes": 75464704,
+      "decode_kv_payload_mib": 71.96875,
+      "local_window_decode_mib": 31.96875,
+      "committed_anchor_kv_mib": 32.0,
+      "pending_candidate_kv_mib": 8.0,
+      "recurrent_matrices_bf16_mib": 24.0,
+      "recurrent_matrices_fp32_mib": 48.0,
+      "conv_state_bf16_mib": 1.5,
+      "recurrent_state_total_mib": 25.5,
+      "feedback_state_bytes": 0,
+      "pending_block_hidden_bf16_bytes": 0,
+      "metadata_bytes": 303288,
+      "metadata_mib": 0.28923797607421875,
+      "persistent_history_bytes": 102506680,
+      "persistent_history_mib": 97.75798797607422
+    },
+    "precision_contracts": {
+      "native_cuda_all_batches": {
+        "weights": "bfloat16",
+        "attention_kv": "bfloat16",
+        "gdn_recurrent_storage": "bfloat16 (bf16_non_anchor)",
+        "gdn_state_updates": "float32"
+      },
+      "historical_paper_report": {
+        "b1_gdn_recurrent_storage": "float32",
+        "batch_gt1_gdn_recurrent_storage": "float16",
+        "gdn_state_updates": "float32"
+      },
+      "serving_adapters_vllm_sglang": {
+        "gdn_recurrent_storage": "float32 (via --mamba-ssm-cache-dtype / --mamba-ssm-dtype)",
+        "attention_and_rma_kv": "bfloat16"
+      }
+    }
+  },
+  "speculative_draft": {
+    "mtp_config_declared": true,
+    "mtp_num_hidden_layers": 1,
+    "mtp_index_keys_present": false,
+    "mtp_weights_present": false,
+    "mtp_execution_supported": false,
+    "mtp_weight_keys": [],
+    "usable_builtin_mtp": false,
+    "supported_proposers": [
+      "ngram_prompt_lookup",
+      "external_draft_model"
+    ],
+    "mtp_structure_verified": false,
+    "mtp_execution_note": "No built-in MTP proposer is implemented; use an external draft or n-gram lookup."
+  }
+}

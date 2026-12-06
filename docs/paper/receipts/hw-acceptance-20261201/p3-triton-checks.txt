@@ -1,0 +1,5 @@
+capacity_aware Triton vs Torch BF16: prefill_max_diff=0.0156, decode_max_diff=0.0312
+two_hop_enabled single-commit total == 517 OK
+identity writer CUDA packed diff=0.00000
+heterogeneous 72.00 MiB schedule check OK
+Phase 3 CUDA Triton checks PASSED

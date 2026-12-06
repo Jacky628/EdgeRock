@@ -1,0 +1,116 @@
+\FloatBarrier
+\section{Four-Tier Persistent State Ledger and Execution Algorithms}
+\label{app:serving-ledger}
+
+\subsection{Exact Per-Sequence Persistent State Ledger}
+
+In EdgeRock-4B ($8$ RMA layers, $G=4$ KV groups, $d=256$, BF16 $=2\,\mathrm{B}$), one KV slot across keys and values occupies $2\times 4\times 256\times 2 = 4{,}096\,\mathrm{B}=4\,\mathrm{KiB}$ per layer ($32\,\mathrm{KiB}$ across all $8$ hybrid layers). Summing $W=1{,}024$ local slots ($32.00\,\mathrm{MiB}$), $K=1{,}024$ committed anchors ($32.00\,\mathrm{MiB}$), and $C=256$ pending candidates ($8.00\,\mathrm{MiB}$) produces the \textbf{Tier-1 configured attention-KV upper bound} of $75{,}497{,}472\,\mathrm{B}=72.00\,\mathrm{MiB}$. During active decode, the local SWA ring stores the $W-1=1{,}023$ preceding tokens while the forward pass supplies the current token, giving the \textbf{Tier-2 decode-step attention-KV payload} of $75{,}464{,}704\,\mathrm{B}=71.97\,\mathrm{MiB}$ ($75{,}472{,}888\,\mathrm{B}$ including the $8\times 1{,}023$-byte ring mask). Adding the 24 GDN recurrent/convolution states and RMA selection metadata yields \textbf{Tier-3 complete persistent history} of $102{,}506{,}680\,\mathrm{B}=97.76\,\mathrm{MiB}$ under 16-bit GDN storage (Table~\ref{tab:state-budget}), or $121.76\,\mathrm{MiB}$ under FP32 GDN storage (portable \texttt{torch}, \texttt{vllm\_edgerock}, \texttt{sglang\_models}). \textbf{Tier-4 device memory} adds unquantized BF16 weights ($\approx 8.91\,\mathrm{GiB}$), CUDA Graphs, and runtime workspaces.
+
+\begin{table}[!htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\caption{Audited Tier-3 persistent history ledger per sequence in the released 16-bit recurrent-state CUDA runtime ($1\,\mathrm{MiB}=2^{20}\,\mathrm{B}$). All native CUDA batch sizes store GDN matrices in BF16 (\texttt{bf16\_non\_anchor}, $24.00\,\mathrm{MiB}$) with FP32 updates.}
+\label{tab:state-budget}
+\begin{tabularx}{\linewidth}{@{}Ylrrr@{}}
+\toprule
+Persistent state component & Storage dtype & Exact bytes & MiB / seq & Share\\
+\midrule
+\textbf{Decode-step attention KV (Tier 2)} &  & \textbf{75,464,704} & \textbf{71.97} & \textbf{73.6\%}\\
+\quad Local SWA ring ($W-1=1{,}023$ preceding slots) & BF16 & 33,521,664 & 31.97 & 32.7\%\\
+\quad \textbf{RMA banks (8 layers, $G=4, d=256$)} & BF16 & \textbf{41,943,040} & \textbf{40.00} & \textbf{40.9\%}\\
+\qquad Committed anchors ($K=1{,}024$ / group) & BF16 & 33,554,432 & 32.00 & 32.7\%\\
+\qquad Pending candidates ($C=256$ / group) & BF16 & 8,388,608 & 8.00 & 8.2\%\\
+\addlinespace[3pt]
+\textbf{GDN linear-attention state (24 layers)} &  & \textbf{26,738,688} & \textbf{25.50} & \textbf{26.1\%}\\
+\quad Recurrent state matrices ($32\times 128\times 128$) & BF16 & 25,165,824 & 24.00 & 24.6\%\\
+\quad Causal \texttt{conv1d} state ($8{,}192\times 4$) & BF16 & 1,572,864 & 1.50 & 1.5\%\\
+\addlinespace[3pt]
+\textbf{Selection \& ring metadata} (scores, positions, masks, counters) & FP32 / INT32 / INT64 & \textbf{303,288} & \textbf{0.29} & \textbf{0.3\%}\\
+\midrule
+\textbf{Total persistent history (Tier 3, 16-bit GDN)} &  & \textbf{102,506,680} & \textbf{97.76} & \textbf{100.0\%}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Logical Continuation State Contract and Serving Algorithms}
+
+Across native \texttt{FixedMemoryHybridDynamicCache}, \texttt{vllm\_edgerock}, and \texttt{sglang\_models}, each RMA layer tracks the nine-field \texttt{IndependentMemoryState} tuple (\texttt{keys}, \texttt{values}, \texttt{scores}, \texttt{positions}, \texttt{pending\_keys}, \texttt{pending\_values}, \texttt{pending\_scores}, \texttt{count}, \texttt{total}), summarized in Table~\ref{tab:streaming-state}. Partial RoPE rotates $64$ of $256$ head dimensions ($\theta=10^7$, unscaled frequencies, max configured position $262{,}144$) with interleaved $(11,11,10)$ sections for multimodal inputs and $(t,t,t)$ for text~\cite{ji2026edgerock}. Algorithms~\ref{alg:anchor-update} and~\ref{alg:speculative-decode} formalize causal per-token updates and our transactional speculative decoding protocol.
+
+\begin{table}[!htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\caption{Complete logical continuation state required for exact snapshotting and multi-turn resumption.}
+\label{tab:streaming-state}
+\begin{tabularx}{\linewidth}{@{}p{.22\linewidth}YY@{}}
+\toprule
+State component & Stored tensors & Continuation \& snapshotting invariant\\
+\midrule
+GDN recurrent state & Recurrent matrices ($32\times 128\times 128$) and \texttt{conv1d} buffers ($8{,}192\times 4$) across 24 layers & FP32 updates; stored in BF16 (native CUDA) or FP32 (portable / external adapters).\\
+\addlinespace[2pt]
+Local SWA ring & Preceding $W-1=1{,}023$ KV vectors, validity mask, and physical ring phase & Materialized in chronological order when serializing across ring phases.\\
+\addlinespace[2pt]
+Committed RMA bank & Selected BF16 KV ($K=1{,}024$), FP32 scores, and INT32 source indices & Read-only throughout block $b(t)$; updated atomically at logical $C=256$ boundaries.\\
+\addlinespace[2pt]
+Pending RMA buffer & Uncommitted intra-block BF16 KV ($C=256$), FP32 scores, and occupancy \texttt{count} & Persists across prefill chunks; elided ($8.00\,\mathrm{MiB}$ saved) at aligned $\texttt{count}=0$ checkpoints.\\
+\addlinespace[2pt]
+Progress \& RoPE state & Cumulative valid token count \texttt{total}, next 1D/3D MRoPE coordinates, and slot index & Advances monotonically on valid tokens; left-padding tokens are masked out.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{algorithm}[!htbp]
+\caption{Causal per-token state transition in one $(\mathrm{SWA}\parallel\mathrm{RMA})$ decoder layer}
+\label{alg:anchor-update}
+\small
+\begin{algorithmic}[1]
+\Require Hidden state $h_t\in\mathbb R^D$, valid-token ordinal $t$, rotary coordinates $\mathbf p_t$
+\Require Local SWA ring $\mathcal L$, committed bank $\mathcal M$, pending buffer $\mathcal C$ ($W=1{,}024, K=1{,}024, C=256$)
+\State $u_t\gets\mathrm{Norm}_{\mathrm{mem}}(h_t)$
+\State $m_t\gets\mathrm{ReadAndGate}(u_t,\mathbf p_t,\mathcal M)$ \Comment{Reads $\mathcal M_{b(t)}$ with null slot and signed gate}
+\State $w_t\gets\mathrm{Writer}(u_t)$;\quad $(k_t,v_t)\gets\mathrm{MemoryKV}(w_t,\mathbf p_t)$
+\State $a_t\gets\mathrm{Admission}(u_t)$ \Comment{Four causal FP32 group scores}
+\State $(\ell_t,\mathcal L)\gets\mathrm{LocalAttentionStep}(h_t,\mathbf p_t,\mathcal L;W)$
+\State $z_t\gets h_t+\ell_t+m_t$;\quad $h_t^{\mathrm{out}}\gets z_t+\mathrm{MLP}(\mathrm{Norm}_{\mathrm{ffn}}(z_t))$
+\State Append $\{(k_{t,g},v_{t,g},a_{t,g},t)\}_{g=1}^{4}$ to $\mathcal C$
+\If{$|\mathcal C|=C$} \Comment{Logical block boundary ($t+1\equiv 0\pmod C$), invariant to prefill chunking}
+  \For{$g=1,\ldots,4$}
+    \State $\mathcal M_g\gets\operatorname{TopK}_{a_g}(\mathcal M_g\cup\mathcal C_g;K)$ \Comment{Descending score, earlier-position tie-break}
+  \EndFor
+  \State $\mathcal C\gets\varnothing$ \Comment{Updated bank becomes readable starting at token $t+1$}
+\EndIf
+\State \Return $h_t^{\mathrm{out}},\mathcal L,\mathcal M,\mathcal C$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[!htbp]
+\caption{Our transactional speculative decoding step across GDN, SWA, and RMA commit boundaries}
+\label{alg:speculative-decode}
+\small
+\begin{algorithmic}[1]
+\Require Target model $F_\theta$, proposer $Q_\phi$, confirmed hybrid cache $\mathcal H_t$, last logits $\ell_t$, next position $\mathbf p_{t}$, draft budget $K_{\mathrm{draft}}$, PRNG $\mathcal G$
+\State $\mathcal S_t\gets\mathrm{SnapshotHybridCache}(\mathcal H_t,\ell_t,\mathbf p_t)$ \Comment{Elides $8\,\mathrm{MiB}$ pending RMA KV if $t\equiv 0\pmod C$}
+\State $\mathcal H_{\mathrm{ver}}\gets\mathrm{RestoreHybridCache}(\mathcal S_t)$
+\State $(\hat y_{1:K_{\mathrm{draft}}}, q_{1:K_{\mathrm{draft}}})\gets Q_\phi.\mathrm{Propose}(y_{<t}, K_{\mathrm{draft}}, \mathcal G)$
+\State $\ell^{\mathrm{ver}}_{1:K_{\mathrm{draft}}}\gets F_\theta\bigl(\hat y_{1:K_{\mathrm{draft}}}, \mathbf p_t + (0,\ldots,K_{\mathrm{draft}}-1), \mathcal H_{\mathrm{ver}}\bigr)$ \Comment{Runs causal RMA commits if $t+i\equiv 0\pmod C$}
+\State $E\gets [\,]$;\quad $\mathrm{all\_acc}\gets\mathrm{true}$
+\For{$i=1,\ldots,K_{\mathrm{draft}}$}
+  \State Form target distribution $p_i$ from $(\ell_t\text{ if }i=1\text{ else }\ell^{\mathrm{ver}}_{i-1})$ with presence penalty over $y_{\mathrm{gen}}\Vert E$
+  \State Draw $u\sim\mathrm{Uniform}(0,1;\mathcal G)$ \Comment{PRNG $\mathcal G$ advances monotonically; never rolled back}
+  \If{$u < \min\bigl(1, p_i(\hat y_i)/q_i(\hat y_i)\bigr)$}
+    \State Append $\hat y_i$ to $E$;\quad \textbf{if} $\hat y_i\in\mathrm{EOS}$ \textbf{then} $\mathrm{all\_acc}\gets\mathrm{false}$;\ \textbf{break}
+  \Else
+    \State $\mathrm{all\_acc}\gets\mathrm{false}$;\quad Sample $y^{\mathrm{corr}}\sim \mathrm{Normalize}(\max(0,p_i-q_i);\mathcal G)$;\quad Append $y^{\mathrm{corr}}$ to $E$;\quad \textbf{break}
+  \EndIf
+\EndFor
+\If{$\mathrm{all\_acc}$ and remaining token budget $>K_{\mathrm{draft}}$}
+  \State Sample bonus token $y^{\mathrm{bonus}}\sim p_{K_{\mathrm{draft}}+1}(\ell^{\mathrm{ver}}_{K_{\mathrm{draft}}};\mathcal G)$ and append to $E$
+\EndIf
+\If{$\mathrm{all\_acc}$ and no EOS/stop truncation}
+  \State $\mathcal H_{t+|E|}\gets \mathcal H_{\mathrm{ver}}$;\quad Advance $\mathcal H_{t+|E|}$ by $y^{\mathrm{bonus}}$ if $|E|=K_{\mathrm{draft}}+1$ \Comment{Fast-commit path}
+\Else
+  \State $\mathcal H_{\mathrm{cur}}\gets\mathrm{RestoreHybridCache}(\mathcal S_t)$ \Comment{Exact rollback of GDN, SWA ring, and RMA commits}
+  \State Replay $E[1:|E|-1]$ (and $E[|E|]$ if non-terminal) step-by-step on $\mathcal H_{\mathrm{cur}}$ to obtain $\mathcal H_{t+|E|},\ell_{t+|E|}$
+\EndIf
+\State \Return $E, \mathcal H_{t+|E|}, \ell_{t+|E|}, \mathbf p_t+|E|$
+\end{algorithmic}
+\end{algorithm}

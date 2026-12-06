@@ -1,0 +1,300 @@
+{
+  "status": "COMPLETE",
+  "suite": "text",
+  "expected": 12,
+  "observed": 12,
+  "sources": {
+    "AIME2025": {
+      "attempts": 4,
+      "upstream_execution_counts": {},
+      "cases": 2,
+      "samples_per_case": [
+        2
+      ],
+      "semantic_mean_pass_at_1": 0.5,
+      "contract_mean_pass_at_1": 0.5,
+      "semantic_observed_pass_at_k": 0.5,
+      "contract_observed_pass_at_k": 0.5,
+      "unbiased_pass_at_k": {
+        "semantic_correct": {
+          "1": 0.5,
+          "2": 0.5
+        },
+        "contract_correct": {
+          "1": 0.5,
+          "2": 0.5
+        }
+      },
+      "strict_code_mean_pass_at_1": null,
+      "relaxed_code_mean_pass_at_1": null,
+      "strict_gsm_accuracy": null,
+      "instruction_level_accuracy": null,
+      "all_correct_cases": 1,
+      "mixed_cases": 0,
+      "all_wrong_cases": 1,
+      "thinking_closed_exactly_once_rate": 0.5,
+      "thinking_protocol_pass_rate": 0.5,
+      "thinking_verdicts": {
+        "PASS": 2,
+        "CAPPED_INCOMPLETE": 2
+      },
+      "thinking_reasons": {
+        "none": 2,
+        "generation_reached_cap": 2
+      },
+      "eos_rate": 0.5,
+      "cap_hit_rate": 0.5,
+      "answer_visible_rate": 0.5,
+      "mechanical_repetition_rate": 0.0,
+      "mean_generated_tokens": 14163.75,
+      "p50_generated_tokens": 14176.0,
+      "p90_generated_tokens": 16384.0,
+      "p95_generated_tokens": 16384.0,
+      "p99_generated_tokens": 16384.0,
+      "maximum_generated_tokens": 16384,
+      "semantic_correct_per_million_tokens": 35.30138557938399,
+      "verdicts": {
+        "PASS": 2,
+        "FAIL": 2
+      },
+      "methods": {
+        "deterministic_answer_verifier": 2,
+        "budget_exhausted_without_answer": 2
+      },
+      "effective_verifier_modes": {
+        "math_equivalence": 4
+      },
+      "routing_resolutions": {
+        "symbolic_reference": 4
+      },
+      "subgroup_semantic_mean_pass_at_1": {},
+      "subgroup_semantic_macro_pass_at_1": null,
+      "official_primary_mean_pass_at_1": 0.5,
+      "confidence_interval": {
+        "cluster_key": "source_sample_id",
+        "weighting": "observation",
+        "point_metric": "official_primary_mean_pass_at_1",
+        "strata_key": null,
+        "estimable": true,
+        "mean": 0.5,
+        "std_error": 0.34874148107247094,
+        "ci_lower": 0.0,
+        "ci_upper": 1.0,
+        "n_clusters": 2,
+        "n_observations": 4,
+        "unreliable_single_cluster": false
+      }
+    },
+    "IFEval": {
+      "attempts": 4,
+      "upstream_execution_counts": {},
+      "cases": 2,
+      "samples_per_case": [
+        2
+      ],
+      "semantic_mean_pass_at_1": 1.0,
+      "contract_mean_pass_at_1": 1.0,
+      "semantic_observed_pass_at_k": 1.0,
+      "contract_observed_pass_at_k": 1.0,
+      "unbiased_pass_at_k": {
+        "semantic_correct": {
+          "1": 1.0,
+          "2": 1.0
+        },
+        "contract_correct": {
+          "1": 1.0,
+          "2": 1.0
+        }
+      },
+      "strict_code_mean_pass_at_1": null,
+      "relaxed_code_mean_pass_at_1": null,
+      "strict_gsm_accuracy": null,
+      "instruction_level_accuracy": 1.0,
+      "all_correct_cases": 2,
+      "mixed_cases": 0,
+      "all_wrong_cases": 0,
+      "thinking_closed_exactly_once_rate": 1.0,
+      "thinking_protocol_pass_rate": 1.0,
+      "thinking_verdicts": {
+        "PASS": 4
+      },
+      "thinking_reasons": {
+        "none": 4
+      },
+      "eos_rate": 1.0,
+      "cap_hit_rate": 0.0,
+      "answer_visible_rate": 1.0,
+      "mechanical_repetition_rate": 0.0,
+      "mean_generated_tokens": 1095.0,
+      "p50_generated_tokens": 1102.0,
+      "p90_generated_tokens": 1884.1000000000001,
+      "p95_generated_tokens": 1928.05,
+      "p99_generated_tokens": 1963.21,
+      "maximum_generated_tokens": 1972,
+      "semantic_correct_per_million_tokens": 913.2420091324201,
+      "verdicts": {
+        "PASS": 4
+      },
+      "methods": {
+        "external_instruction_verifier": 4
+      },
+      "effective_verifier_modes": {
+        "ifeval": 4
+      },
+      "routing_resolutions": {
+        "official_instruction": 4
+      },
+      "subgroup_semantic_mean_pass_at_1": {},
+      "subgroup_semantic_macro_pass_at_1": null,
+      "official_primary_mean_pass_at_1": 1.0,
+      "confidence_interval": {
+        "cluster_key": "source_sample_id",
+        "weighting": "observation",
+        "point_metric": "official_primary_mean_pass_at_1",
+        "strata_key": null,
+        "estimable": true,
+        "mean": 1.0,
+        "std_error": 0.0,
+        "ci_lower": 1.0,
+        "ci_upper": 1.0,
+        "n_clusters": 2,
+        "n_observations": 4,
+        "unreliable_single_cluster": false
+      }
+    },
+    "LiveCodeBenchV6": {
+      "attempts": 4,
+      "upstream_execution_counts": {},
+      "cases": 2,
+      "samples_per_case": [
+        2
+      ],
+      "semantic_mean_pass_at_1": 1.0,
+      "contract_mean_pass_at_1": 1.0,
+      "semantic_observed_pass_at_k": 1.0,
+      "contract_observed_pass_at_k": 1.0,
+      "unbiased_pass_at_k": {
+        "semantic_correct": {
+          "1": 1.0,
+          "2": 1.0
+        },
+        "contract_correct": {
+          "1": 1.0,
+          "2": 1.0
+        }
+      },
+      "strict_code_mean_pass_at_1": 1.0,
+      "relaxed_code_mean_pass_at_1": 1.0,
+      "strict_gsm_accuracy": null,
+      "instruction_level_accuracy": null,
+      "all_correct_cases": 2,
+      "mixed_cases": 0,
+      "all_wrong_cases": 0,
+      "thinking_closed_exactly_once_rate": 1.0,
+      "thinking_protocol_pass_rate": 1.0,
+      "thinking_verdicts": {
+        "PASS": 4
+      },
+      "thinking_reasons": {
+        "none": 4
+      },
+      "eos_rate": 1.0,
+      "cap_hit_rate": 0.0,
+      "answer_visible_rate": 1.0,
+      "mechanical_repetition_rate": 0.0,
+      "mean_generated_tokens": 5053.0,
+      "p50_generated_tokens": 2436.0,
+      "p90_generated_tokens": 11032.200000000003,
+      "p95_generated_tokens": 12705.599999999997,
+      "p99_generated_tokens": 14044.319999999998,
+      "maximum_generated_tokens": 14379,
+      "semantic_correct_per_million_tokens": 197.90223629527014,
+      "verdicts": {
+        "PASS": 4
+      },
+      "methods": {
+        "executable_code_verifier": 4
+      },
+      "effective_verifier_modes": {
+        "code": 4
+      },
+      "routing_resolutions": {
+        "livecodebench_official": 4
+      },
+      "subgroup_semantic_mean_pass_at_1": {
+        "easy": 1.0
+      },
+      "subgroup_semantic_macro_pass_at_1": 1.0,
+      "official_primary_mean_pass_at_1": 1.0,
+      "confidence_interval": {
+        "cluster_key": "source_sample_id",
+        "weighting": "observation",
+        "point_metric": "official_primary_mean_pass_at_1",
+        "strata_key": null,
+        "estimable": true,
+        "mean": 1.0,
+        "std_error": 0.0,
+        "ci_lower": 1.0,
+        "ci_upper": 1.0,
+        "n_clusters": 2,
+        "n_observations": 4,
+        "unreliable_single_cluster": false
+      }
+    }
+  },
+  "seconds": 5.526009559631348,
+  "protocol": {
+    "suite": "text",
+    "questions": 6,
+    "expected": 12,
+    "source_counts": {
+      "AIME2025": 2,
+      "IFEval": 2,
+      "LiveCodeBenchV6": 2
+    },
+    "samples": {
+      "AIME2025": 2,
+      "IFEval": 2,
+      "LiveCodeBenchV6": 2
+    },
+    "source_size_basis": {
+      "AIME2024": 30,
+      "AIME2025": 30,
+      "AIME2026": 30,
+      "ARC-C": 1172,
+      "ARC-E": 2376,
+      "BBEH": 4520,
+      "BBH": 6511,
+      "C-Eval": 1346,
+      "CMMLU": 11582,
+      "DROP": 9536,
+      "GPQA-Diamond": 198,
+      "GSM8K": 1319,
+      "HMMT2026": 33,
+      "HMMTFeb2025": 30,
+      "HMMTNov2025": 30,
+      "HellaSwag": 10042,
+      "HumanEval": 164,
+      "IFBench": 300,
+      "IFEval": 541,
+      "LiveCodeBenchV6": 1055,
+      "LogiQA2": 1572,
+      "MATH500": 500,
+      "MBPP": 500,
+      "MMLU": 14042,
+      "MMLUPro": 12032,
+      "MMLURedux": 5700,
+      "MuSR": 756,
+      "SuperGPQA": 26529,
+      "WinoGrande": 1267
+    },
+    "subset": true,
+    "k_override": 2,
+    "gpus": "0",
+    "batch": 8,
+    "profile": "fast",
+    "max_new_tokens": 16384,
+    "seed": 20260923
+  },
+  "cpu_verifier_revision": "cpu_first_typed_tristate_final_answer_equivalence_v43"
+}

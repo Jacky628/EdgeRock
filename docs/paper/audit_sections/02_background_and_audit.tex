@@ -1,0 +1,78 @@
+\section{Background and Programmatic Audit of EdgeRock-4B}
+\label{sec:background}
+
+\subsection{Baseline Hybrid Architecture of Ji et al.\ (2026)}
+\label{sec:edgerock-baseline}
+
+To ground our theoretical and systems analysis, we first summarize the baseline EdgeRock-4B architecture introduced by Ji et al.~\cite{ji2026edgerock}. Starting from the 32-layer Qwen3.5-4B multimodal backbone~\cite{qwen35} ($D=2{,}560$, SwiGLU FFN width $9{,}216$, vocabulary $248{,}320$), Ji et al.\ preserve the 24 Gated DeltaNet (GDN)~\cite{gateddeltanet} layers ($32$ value heads of $128\times 128$ matrices plus width-4 causal convolutions) and replace all eight full-attention layers at indices $\mathcal L_{\mathrm{RMA}}=\{3,7,11,15,19,23,27,31\}$ with a parallel $W=1{,}024$ sliding-window attention (SWA) and Rock Memory Anchor (RMA) block:
+\begin{equation}
+\bigl[\mathrm{GDN},\ \mathrm{GDN},\ \mathrm{GDN},\ \mathrm{SWA}_{1024}\parallel\mathrm{RMA}\bigr]\times 8.
+\label{eq:layer-pattern}
+\end{equation}
+Let $t\in\{0,1,\ldots\}$ denote the logical valid-token ordinal and $b(t)=\lfloor t/C\rfloor$ the active commit block ($C=256$). Prior to token $t$, the coupled persistent continuation state and transition are
+\begin{equation}
+\mathcal H_t = (\mathcal R_t,\mathcal L_t,\mathcal M_{b(t)},\mathcal C_t,\pi_t), \qquad
+(y_t,\mathcal H_{t+1}) = F_\theta(x_t,\mathbf p_t,\mathcal H_t),
+\label{eq:history-state}
+\end{equation}
+where $\mathcal R_t$ holds 24 GDN states, $\mathcal L_t$ holds eight SWA KV rings, $\mathcal M_{b(t)}$ stores the committed RMA banks fixed across block $b(t)$, $\mathcal C_t$ buffers up to $C$ pending candidates, and $\pi_t$ records validity, positions, and block occupancy. Within each layer $l\in\mathcal L_{\mathrm{RMA}}$, letting $u_t=\mathrm{Norm}_{\mathrm{mem}}(h_t)$, an independent residual SwiGLU writer~\cite{glu} encodes storage vectors $w_t$ while a bottleneck scorer ($2560\to 256\to 4$) assigns FP32 priorities $a_t\in\mathbb R^4$ across $G=4$ KV groups ($H=16$ query heads, $d=256$, partial RoPE~\cite{roformer} on $64/256$ dimensions with $\theta=10^7$):
+\begin{equation}
+w_t = u_t+W_{\mathrm{down}}\!\left[\mathrm{SiLU}(W_{\mathrm{gate}}u_t)\odot W_{\mathrm{up}}u_t\right], \qquad
+a_t = W_{a,2}\,\mathrm{SiLU}(W_{a,1}u_t),
+\label{eq:writer}
+\end{equation}
+\begin{equation}
+\bar q_{t,h} = \operatorname{RMS}_{\gamma_Q}(W_{Q,h}u_t),\quad
+q_{t,h} = R(\mathbf p_t)\bar q_{t,h},\quad
+k_{t,g} = R(\mathbf p_t)\operatorname{RMS}_{\gamma_K}(W_{K,g}w_t),\quad
+v_{t,g} = W_{V,g}w_t.
+\label{eq:memory-qkv}
+\end{equation}
+At each logical boundary $t+1\equiv 0\pmod C$, pending block $\mathcal C_{b,g}=\{(k_{t,g},v_{t,g},a_{t,g},t):t\in\mathcal B_b\}$ merges with $\mathcal M_{b,g}$ via deterministic descending-score (earlier-position tie-break) selection:
+\begin{equation}
+\mathcal M_{b+1,g} = \operatorname{TopK}_{a_g}\!\bigl(\mathcal M_{b,g}\cup\mathcal C_{b,g};K\bigr),\qquad \mathcal M_{0,g}=\varnothing.
+\label{eq:commit-update}
+\end{equation}
+During block $b$, head $h$ mapped to group $g(h)$ reads valid committed indices $\mathcal I_{b,g(h)}$ ($n_{b,g(h)}\le K$) augmented with a fixed null slot ($\ell_0=0$, value $\mathbf 0$) and a query-conditioned signed output gate:
+\begin{align}
+e_{t,h} &= \sum_{j\in\mathcal I_{b,g(h)}}
+\frac{\exp(q_{t,h}^{\top}k_{j,g(h)}/\sqrt d)}
+{1+\sum_{i\in\mathcal I_{b,g(h)}}\exp(q_{t,h}^{\top}k_{i,g(h)}/\sqrt d)}\,v_{j,g(h)}, \nonumber\\
+g_{t,h} &= \tanh(s_h)\,2\sigma\!\left(\frac{\bar q_{t,h}^{\top}b_h}{\sqrt d}+c_h\right), \qquad
+\mathrm{RMA}(h_t,\mathcal M_b) = W_O\operatorname{concat}_{h=1}^{16}(g_{t,h}e_{t,h}).
+\label{eq:committed-read}
+\end{align}
+
+\subsection{Programmatic Parameter, Four-Tier State, and Checkpoint Audits}
+\label{sec:audit-ledger}
+
+Our first contribution is a deterministic programmatic audit (\texttt{run.py audit}) over the released EdgeRock-4B configuration, weights, and runtime kernels that resolves three ambiguities in the original release:
+
+\begin{enumerate}
+\item \textbf{Exact RMA parameter overhead ($+372{,}310{,}272$ parameters).} Summing independent $Q,K,V,O$ projections ($209{,}715{,}200$), residual SwiGLU writers ($157{,}286{,}400$), causal admission scorers ($5{,}251{,}072$), and norms/signed gates ($57{,}600$) across all eight hybrid layers yields exactly $46{,}538{,}784$ parameters/layer and $372{,}310{,}272$ total parameters (Table~\ref{tab:audit-summary})—representing $+8.85\%$ parameter capacity over the $4.21\mathrm{B}$ base decoder that must be controlled in architectural ablations (Section~\ref{sec:capability-diagnostics}).
+\item \textbf{Four-tier memory disambiguation and precision-contract reconciliation.} Original documentation conflated architectural KV upper bounds with decode payloads and carried a legacy table citing FP32 GDN states at $B=1$ and FP16 at $B>1$, whereas inspecting \texttt{inference\_kernels.py} proves the released CUDA runtime enforces BF16 recurrent storage (\texttt{bf16\_non\_anchor}) across \emph{all} batch sizes while keeping updates in FP32. We formalize four nested memory tiers (exact byte ledger in Appendix~\ref{app:serving-ledger}):
+  \textbf{Tier 1} ($72.00\,\mathrm{MiB}$, $75{,}497{,}472\,\mathrm{B}$): configured attention-KV upper bound ($8\times(W+K+C)\times 4\,\mathrm{KiB}$; $99.1\%$ below $8\,\mathrm{GiB}$ full attention at $256\mathrm{K}$);
+  \textbf{Tier 2} ($71.97\,\mathrm{MiB}$, $75{,}464{,}704\,\mathrm{B}$ pure KV): active decode-step attention payload ($W-1=1{,}023$ cached local ring slots + $1{,}024$ committed + $256$ pending);
+  \textbf{Tier 3} ($97.76\,\mathrm{MiB}$, $102{,}506{,}680\,\mathrm{B}$ under 16-bit GDN; $121.76\,\mathrm{MiB}$ under FP32 GDN in portable/vLLM/SGLang paths): complete persistent history including $24.00\,\mathrm{MiB}$ GDN recurrent matrices, $1.50\,\mathrm{MiB}$ \texttt{conv1d} states, and $0.29\,\mathrm{MiB}$ selection metadata;
+  \textbf{Tier 4} (device allocation): PyTorch allocated/reserved HBM including unquantized BF16 weights ($\approx 8.91\,\mathrm{GiB}$), CUDA Graphs, and workspaces.
+\item \textbf{Programmatic MTP weight audit.} Although \texttt{config.json} inherits \texttt{mtp\_num\_hidden\_layers = 1} from Qwen3.5, our checkpoint weight auditor (\texttt{audit\_speculative\_draft\_support}) confirms \texttt{mtp\_weights\_present = False} and \texttt{mtp\_index\_keys\_present = False}: no RMA-adapted multi-token prediction weights ship in the checkpoint, directly constraining speculative decoding (Section~\ref{sec:serving}).
+\end{enumerate}
+
+\begin{table}[!htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\caption{Programmatic audit of EdgeRock-4B (audited from released config, weights, and \texttt{inference\_kernels.py}).}
+\label{tab:audit-summary}
+\begin{tabularx}{\linewidth}{@{}lrl@{\hspace{10pt}}Yr@{}}
+\toprule
+Memory / checkpoint audit item & Audited value & \multicolumn{2}{l}{Added RMA parameters ($8$ layers)} & Exact count\\
+\midrule
+Tier-1 configured attention KV ($W+K+C$) & 72.00\,MiB & \multicolumn{2}{l}{Independent $Q,K,V,O$ projections} & 209,715,200\\
+Tier-2 decode KV payload ($W-1+K+C$) & 71.97\,MiB & \multicolumn{2}{l}{Residual SwiGLU writer ($D_{\mathrm{w}}=2{,}560$)} & 157,286,400\\
+Tier-3 full history (16-bit / FP32 GDN) & 97.76 / 121.76\,MiB & \multicolumn{2}{l}{Causal scorer ($2560\!\to\!256\!\to\!4$)} & 5,251,072\\
+CUDA GDN storage (all $B$) / updates & BF16 / FP32 & \multicolumn{2}{l}{RMSNorms ($24{,}576$) + signed gate ($33{,}024$)} & 57,600\\
+\cmidrule(r){1-2}\cmidrule(l){3-5}
+\texttt{mtp\_num\_hidden\_layers} / shipped weights & \texttt{1} / \textbf{0 (absent)} & \multicolumn{2}{l}{\textbf{Total added RMA parameters}} & \textbf{372,310,272}\\
+\bottomrule
+\end{tabularx}
+\end{table}

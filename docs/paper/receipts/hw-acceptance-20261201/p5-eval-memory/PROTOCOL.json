@@ -1,0 +1,21 @@
+{
+  "suite": "memory",
+  "questions": 2,
+  "expected": 2,
+  "source_counts": {
+    "structured_memory": 2
+  },
+  "samples": {
+    "structured_memory": 1
+  },
+  "source_size_basis": {
+    "structured_memory": 256
+  },
+  "subset": true,
+  "k_override": null,
+  "gpus": "0",
+  "batch": 1,
+  "profile": "reference",
+  "max_new_tokens": 1024,
+  "seed": 2026091707
+}

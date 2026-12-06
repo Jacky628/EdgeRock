@@ -1,0 +1,10 @@
+{
+  "batch": 1,
+  "prefill": 4096,
+  "cap": 512,
+  "seed": 20264924,
+  "num_rows": 1,
+  "total_tokens": 512,
+  "output_token_sha256": "6214d6d23b854ab25458a3418ef056d6d626981a18ac465420e18257a5ffbfb9",
+  "peak_allocated_gib": 14.238311290740967
+}

@@ -1,0 +1,50 @@
+\section{Capability Re-Analysis, Statistical Rigor, and Causal Diagnostics}
+\label{sec:capability-diagnostics}
+
+\subsection{Domain-Stratified Re-Analysis and Three-Way Confounding}
+\label{sec:reanalysis}
+
+Ji et al.~\cite{ji2026edgerock} report that EdgeRock-4B reaches $82.9\%$ mean pass@1 on AIME 2024--2026 ($96.3\%$ of Qwen3.5-4B's $86.1\%$, vs.\ $\le 18.8\%$ across 16 bounded-state comparators up to 14B) and $84.9\%$ vs.\ $89.1\%$ ($95.3\%$ ratio) across six single-image VQA benchmarks. However, re-analyzing all 29 published text benchmarks by domain family (Figure~\ref{fig:tradeoffs}; Table~\ref{tab:domain-summary}) reveals that the $-2.5$ pp equal-weight mean shift ($77.2\%$ vs.\ $79.7\%$) masks sharp structural polarization: \textbf{8 benchmarks improve while 21 regress}.
+
+Specifically, canonical function synthesis (MBPP $+16.8$ pp, HumanEval $+10.7$ pp), English multidisciplinary knowledge (SuperGPQA $+7.2$ pp, MMLU $+3.0$ pp, MMLU-Redux $+2.2$ pp, MMLU-Pro $+2.1$ pp), and verifiable instruction constraints (IFBench $+5.0$ pp) show substantial gains, whereas contamination-free competitive programming (LiveCodeBench v6 $-14.1$ pp), graduate science (GPQA-Diamond $-12.7$ pp), Chinese knowledge (CMMLU $-10.6$ pp, C-Eval $-9.4$ pp), formal logic (LogiQA2 $-10.0$ pp), and commonsense completion (HellaSwag $-15.7$ pp, WinoGrande $-9.2$ pp) suffer steep drops.
+
+\begin{figure}[!tbp]
+\centering
+\includegraphics[width=\linewidth]{fig2_capability_tradeoffs.pdf}
+\caption{\textbf{Our domain-stratified re-analysis of EdgeRock-4B vs.\ Qwen3.5-4B across 29 benchmarks} (raw scores from Ji et al.~\cite{ji2026edgerock}). Gains cluster in canonical Python synthesis, verifiable constraints, and English knowledge, whereas regressions concentrate in Chinese knowledge, logic/completion, graduate science, and contamination-free coding.}
+\label{fig:tradeoffs}
+\end{figure}
+
+\paragraph{Three-way confounding and parameter-matched ablation builders.}
+Because converting Qwen3.5-4B into EdgeRock-4B simultaneously (i) replaces full attention with $\mathrm{SWA}_{1024}\parallel\mathrm{RMA}$, (ii) adds $372{,}310{,}272$ RMA parameters, and (iii) applies four-stage post-training with always-on \texttt{<think>} formatting, neither the $+16.8$ pp MBPP gain nor the $-14.1$ pp LiveCodeBench drop can be attributed to RMA alone without matched controls. To make controlled attribution reproducible, we implement deterministic ablation builders (\texttt{build\_ablation\_model}) covering four structural variants—\texttt{source\_full\_attention} (under matched RLVR), \texttt{gdn\_swa\_no\_rma}, \texttt{gdn\_swa\_param\_matched}, and \texttt{edgerock\_full}—plus a $3\times 4$ writer $\times$ admission factorial grid. Under the \texttt{gdn\_swa\_param\_matched} variant, \texttt{ParameterMatchedSidecarMLP} attaches a zero-initialized parallel SwiGLU branch plus exact integer remainder vector to each of the eight SWA layers, matching \texttt{edgerock\_full}'s total parameter count to the exact integer ($4{,}578{,}061{,}568$ parameters; $+372{,}310{,}272$ over backbone) while adding zero bytes of persistent KV cache. We also flag an important training-schedule finding discovered via meta-device inspection: under the default $\mathrm{M0}$ freeze mask, only RMA parameters are trainable ($372.31\mathrm{M}$ vs.\ $0$ for \texttt{gdn\_swa\_param\_matched}), so fair controlled training must explicitly unfreeze the sidecar MLP during $\mathrm{M0}$.
+
+\begin{table}[!htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{5pt}
+\caption{Domain-grouped re-analysis of published 29-benchmark shifts (raw scores cited from Ji et al.~\cite{ji2026edgerock}).}
+\label{tab:domain-summary}
+\begin{tabularx}{\linewidth}{@{}Yrrrl@{}}
+\toprule
+Domain family (count) & Gains / Drops & Mean $\Delta$ (pp) & Range (pp) & Representative shifts\\
+\midrule
+Canonical code \& instructions (5) & 4 / 1 & $+6.4$ & $-1.6$ to $+16.8$ & MBPP $+16.8$, HumanEval $+10.7$, IFBench $+5.0$\\
+English knowledge \& science (7) & 4 / 3 & $-0.1$ & $-12.7$ to $+7.2$ & SuperGPQA $+7.2$, MMLU $+3.0$, GPQA $-12.7$\\
+Core \& competition math (8) & 0 / 8 & $-2.9$ & $-8.5$ to $-0.3$ & AIME mean $-3.2$ ($96.3\%$ ratio), HMMT Nov $-8.5$\\
+Hard reasoning \& contest code (4) & 0 / 4 & $-6.3$ & $-14.1$ to $-0.8$ & LiveCodeBench v6 $-14.1$, BBEH $-5.7$, MuSR $-4.5$\\
+Chinese, logic \& completion (5) & 0 / 5 & $-11.0$ & $-15.7$ to $-9.2$ & HellaSwag $-15.7$, CMMLU $-10.6$, LogiQA2 $-10.0$\\
+\midrule
+\textbf{All 29 text benchmarks} & \textbf{8 / 21} & \textbf{$-2.5$} & \textbf{$-15.7$ to $+16.8$} & \textbf{Mean 77.2\% vs.\ 79.7\% (Qwen3.5-4B)}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Cluster-Level Statistical Inference, Causal Variable-Binding Attribution, and Stress Suite}
+\label{sec:causal-diagnostics}
+
+\paragraph{Cluster-level bootstrap confidence intervals.}
+In both multi-rollout text benchmarks ($K_{\mathrm{eval}}\in\{16,64\}$ per question) and multi-query long-context diagnostics ($4$ queries per context), attempts within a question or context share latent difficulty. Treating individual attempts as independent Bernoulli draws underestimates uncertainty. We integrate non-parametric cluster-level bootstrap (\texttt{cluster\_bootstrap\_ci}) and synchronized paired cluster-bootstrap (\texttt{paired\_cluster\_bootstrap\_ci})~\cite{cluster_bootstrap} directly into the evaluation scorer, resampling whole \texttt{question\_id} / \texttt{context\_id} clusters while invoking exact subtask macro-aggregation callbacks (Appendix~\ref{app:diagnostics-stats}).
+
+\paragraph{Why naive slot inspection fails on the $53.1\%$ variable-binding bottleneck.}
+In Ji et al.'s $16\mathrm{K}$--$130\mathrm{K}$ diagnostics, EdgeRock-4B attains $94.1\%$ per-query accuracy ($964/1{,}024$; dropping to $0.4\%$ under inference-time RMA zeroing, confirming pathway dependence in the adapted checkpoint), $89.8\%$ counterfactual sensitivity, and $96.5\%$ stability, yet drops to $53.1\%$ complete-context success ($34/64$) on multi-step variable binding (accounting for $30/51=58.8\%$ of all context failures). Inspecting end-of-generation \texttt{state.positions} or raw attention weights cannot causally attribute these errors for four reasons: (i) \emph{temporal mismatch} between query time $t_1$ and EOS time $t_2$; (ii) \emph{distributed contextual encoding} where $y\gets x$ is stored at a downstream token, another group, or GDN state; (iii) \emph{attention--causality decoupling} where high weight carries degraded values or hits a closed gate ($g_{t,h}\approx 0$); and (iv) \emph{compositional failure} downstream of accurate retrieval.
+
+We therefore implement \texttt{MemoryDiagnosticsRecorder} (logging per-boundary $\tau_{b,g}$, entry rates, age quantiles, inter-group Jaccard overlap, $\alpha_{0,t,h}$, and full source lifecycles) coupled with a 4-way counterfactual intervention engine (\texttt{run\_variable\_binding\_attribution}) that compares target-vs.-distractor logit margins across five runs: baseline, quarantined oracle forced retention (\texttt{is\_oracle\_diagnostic=True}), write-masked forced retention, read ablation, and local SWA refresh echoing. This deterministically separates \texttt{admission\_failure}, \texttt{read\_gate\_closed}, \texttt{write\_representation\_failure}, \texttt{read\_routing\_failure}, and \texttt{reasoning\_utilization\_failure} (formal rules in Appendix~\ref{app:diagnostics-stats}). Finally, to separate \emph{operational execution length} ($256\mathrm{K}$ synthetic decoding) from \emph{effective semantic memory capacity}, we build a deterministic seven-track stress generator and evaluator covering multi-fact density (\texttt{multi\_fact\_density}), state updates (\texttt{state\_update\_conflict} with explicit \texttt{stale\_value\_error}), distractor flooding (\texttt{salient\_distractor\_flood}), task switching (\texttt{task\_switch\_revisit}), paraphrase matching (\texttt{semantic\_paraphrase}), abstention (\texttt{unanswerable\_abstention} with paired answerable controls), and slot competition (\texttt{multimodal\_slot\_competition}), verified end-to-end on H100 SXM (Section~\ref{sec:h100}).

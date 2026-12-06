@@ -1,0 +1,82 @@
+{
+  "status": "PASSED",
+  "framework": "sglang",
+  "sglang_version": "0.5.20",
+  "torch_version": "2.13.0+cu130",
+  "transformers_version": "5.12.1",
+  "bs1": {
+    "finish_reason": "length",
+    "usage": {
+      "prompt_tokens": 19,
+      "total_tokens": 531,
+      "completion_tokens": 512,
+      "prompt_tokens_details": null,
+      "reasoning_tokens": 0
+    },
+    "seconds": 2.859,
+    "contains_391": true
+  },
+  "bs3_padded_graph": {
+    "finish_reasons": [
+      "stop",
+      "stop",
+      "stop"
+    ],
+    "usages": [
+      {
+        "prompt_tokens": 22,
+        "total_tokens": 152,
+        "completion_tokens": 130,
+        "prompt_tokens_details": null,
+        "reasoning_tokens": 0
+      },
+      {
+        "prompt_tokens": 22,
+        "total_tokens": 147,
+        "completion_tokens": 125,
+        "prompt_tokens_details": null,
+        "reasoning_tokens": 0
+      },
+      {
+        "prompt_tokens": 22,
+        "total_tokens": 205,
+        "completion_tokens": 183,
+        "prompt_tokens_details": null,
+        "reasoning_tokens": 0
+      }
+    ],
+    "expected_answers_matched": true
+  },
+  "concurrent_8_slot_reuse": {
+    "finish_reasons": [
+      "length",
+      "length",
+      "length",
+      "length",
+      "length",
+      "length",
+      "length",
+      "length"
+    ],
+    "completion_tokens": [
+      1600,
+      1600,
+      1600,
+      1600,
+      1600,
+      1600,
+      1600,
+      1600
+    ],
+    "seconds": [
+      9.715,
+      9.716,
+      9.716,
+      9.717,
+      19.128,
+      19.129,
+      19.129,
+      19.13
+    ]
+  }
+}

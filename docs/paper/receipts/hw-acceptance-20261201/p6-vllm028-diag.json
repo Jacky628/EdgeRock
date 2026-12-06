@@ -1,0 +1,509 @@
+{
+  "solo": {
+    "Compute 17 * 23.": {
+      "prompt_tokens_vllm": 19,
+      "prompt_tokens_native": 19,
+      "first_divergence_vs_native": 1,
+      "vllm_first24": [
+        1596,
+        599,
+        264,
+        1156,
+        9859,
+        25,
+        328,
+        50,
+        3815,
+        279,
+        3377,
+        27222,
+        440,
+        264,
+        61446,
+        11,
+        70561,
+        45332,
+        91967,
+        13,
+        60585,
+        22408,
+        425,
+        1902
+      ],
+      "native_first24": [
+        1596,
+        1144,
+        310,
+        12204,
+        220,
+        16,
+        22,
+        348,
+        220,
+        17,
+        18,
+        13,
+        1061,
+        369,
+        264,
+        4145,
+        44896,
+        13,
+        561,
+        4087,
+        369,
+        220,
+        18,
+        24
+      ],
+      "vllm_first_tops": [
+        [
+          [
+            "token_id:1596",
+            -0.201
+          ],
+          [
+            "token_id:1206",
+            -2.076
+          ],
+          [
+            "token_id:760",
+            -3.826
+          ]
+        ],
+        [
+          [
+            "token_id:599",
+            -0.721
+          ],
+          [
+            "token_id:1144",
+            -0.846
+          ],
+          [
+            "token_id:513",
+            -3.471
+          ]
+        ],
+        [
+          [
+            "token_id:264",
+            -0.01
+          ],
+          [
+            "token_id:310",
+            -4.948
+          ],
+          [
+            "token_id:1156",
+            -7.823
+          ]
+        ],
+        [
+          [
+            "token_id:1156",
+            -0.183
+          ],
+          [
+            "token_id:1622",
+            -3.683
+          ],
+          [
+            "token_id:3274",
+            -4.058
+          ]
+        ]
+      ],
+      "n_vllm": 300,
+      "n_native": 300,
+      "finish": "length"
+    },
+    "Compute 11 * 23 step by step.": {
+      "prompt_tokens_vllm": 22,
+      "prompt_tokens_native": 22,
+      "first_divergence_vs_native": 1,
+      "vllm_first24": [
+        1206,
+        1423,
+        279,
+        1918,
+        314,
+        220,
+        16,
+        15,
+        321,
+        220,
+        17,
+        11,
+        567,
+        1118,
+        1144,
+        310,
+        7995,
+        279,
+        2663,
+        314,
+        328,
+        87,
+        1,
+        321
+      ],
+      "native_first24": [
+        1206,
+        12204,
+        220,
+        16,
+        16,
+        348,
+        220,
+        17,
+        18,
+        11,
+        567,
+        628,
+        958,
+        279,
+        2614,
+        7123,
+        25,
+        271,
+        16,
+        13,
+        68647,
+        220,
+        16,
+        16
+      ],
+      "vllm_first_tops": [
+        [
+          [
+            "token_id:1206",
+            -0.393
+          ],
+          [
+            "token_id:1596",
+            -1.143
+          ],
+          [
+            "token_id:760",
+            -6.33
+          ]
+        ],
+        [
+          [
+            "token_id:1423",
+            -0.181
+          ],
+          [
+            "token_id:11290",
+            -2.181
+          ],
+          [
+            "token_id:29283",
+            -3.056
+          ]
+        ],
+        [
+          [
+            "token_id:279",
+            -0.0
+          ],
+          [
+            "token_id:680",
+            -12.438
+          ],
+          [
+            "token_id:1719",
+            -12.75
+          ]
+        ],
+        [
+          [
+            "token_id:1918",
+            -0.049
+          ],
+          [
+            "token_id:6093",
+            -3.924
+          ],
+          [
+            "token_id:4087",
+            -4.174
+          ]
+        ]
+      ],
+      "n_vllm": 183,
+      "n_native": 130,
+      "finish": "stop"
+    },
+    "Compute 12 * 24 step by step.": {
+      "prompt_tokens_vllm": 22,
+      "prompt_tokens_native": 22,
+      "first_divergence_vs_native": 1,
+      "vllm_first24": [
+        1206,
+        1423,
+        279,
+        1918,
+        314,
+        220,
+        17,
+        18,
+        321,
+        220,
+        18,
+        11,
+        567,
+        628,
+        29283,
+        1754,
+        15262,
+        539,
+        279,
+        11811,
+        1324,
+        314,
+        328,
+        83
+      ],
+      "native_first24": [
+        1206,
+        12204,
+        220,
+        16,
+        17,
+        348,
+        220,
+        17,
+        19,
+        11,
+        567,
+        628,
+        1387,
+        424,
+        1441,
+        1083,
+        8882,
+        44896,
+        7123,
+        25,
+        271,
+        16,
+        17,
+        348
+      ],
+      "vllm_first_tops": [
+        [
+          [
+            "token_id:1206",
+            -0.526
+          ],
+          [
+            "token_id:1596",
+            -0.901
+          ],
+          [
+            "token_id:550",
+            -6.464
+          ]
+        ],
+        [
+          [
+            "token_id:1423",
+            -0.058
+          ],
+          [
+            "token_id:11290",
+            -3.058
+          ],
+          [
+            "token_id:29283",
+            -5.308
+          ]
+        ],
+        [
+          [
+            "token_id:279",
+            -0.0
+          ],
+          [
+            "token_id:680",
+            -9.438
+          ],
+          [
+            "token_id:1719",
+            -12.75
+          ]
+        ],
+        [
+          [
+            "token_id:1918",
+            -0.268
+          ],
+          [
+            "token_id:2702",
+            -2.268
+          ],
+          [
+            "token_id:6093",
+            -2.768
+          ]
+        ]
+      ],
+      "n_vllm": 205,
+      "n_native": 125,
+      "finish": "stop"
+    },
+    "Compute 13 * 25 step by step.": {
+      "prompt_tokens_vllm": 22,
+      "prompt_tokens_native": 22,
+      "first_divergence_vs_native": 1,
+      "vllm_first24": [
+        1206,
+        1423,
+        279,
+        869,
+        314,
+        279,
+        7258,
+        11,
+        567,
+        1118,
+        1144,
+        310,
+        29283,
+        220,
+        19,
+        539,
+        220,
+        18,
+        11,
+        864,
+        369,
+        220,
+        22,
+        13
+      ],
+      "native_first24": [
+        1206,
+        12204,
+        220,
+        16,
+        18,
+        348,
+        220,
+        17,
+        20,
+        11,
+        567,
+        628,
+        958,
+        279,
+        2614,
+        7123,
+        25,
+        271,
+        16,
+        13,
+        15164,
+        1441,
+        220,
+        16
+      ],
+      "vllm_first_tops": [
+        [
+          [
+            "token_id:1206",
+            -0.181
+          ],
+          [
+            "token_id:1596",
+            -1.806
+          ],
+          [
+            "token_id:550",
+            -7.743
+          ]
+        ],
+        [
+          [
+            "token_id:1423",
+            -0.192
+          ],
+          [
+            "token_id:11290",
+            -2.192
+          ],
+          [
+            "token_id:10724",
+            -3.442
+          ]
+        ],
+        [
+          [
+            "token_id:279",
+            -0.0
+          ],
+          [
+            "token_id:680",
+            -11.688
+          ],
+          [
+            "token_id:1719",
+            -13.875
+          ]
+        ],
+        [
+          [
+            "token_id:869",
+            -0.6
+          ],
+          [
+            "token_id:1918",
+            -1.725
+          ],
+          [
+            "token_id:6093",
+            -2.225
+          ]
+        ]
+      ],
+      "n_vllm": 300,
+      "n_native": 183,
+      "finish": "length"
+    }
+  },
+  "bs3": {
+    "Compute 11 * 23 step by step.": {
+      "first_divergence_vs_solo": 1,
+      "first_divergence_vs_native": 2,
+      "finish": "stop",
+      "n": 267,
+      "text_head": "To compute the product 5 12 9, I will first decompose the fraction into its prime factors:\n\\[ 5q = 2n^3\n\\text{ for three times the formula}\n\\pi pAq \\text{ is al"
+    },
+    "Compute 12 * 24 step by step.": {
+      "first_divergence_vs_solo": 7,
+      "first_divergence_vs_native": 1,
+      "finish": "stop",
+      "n": 141,
+      "text_head": "To find the product of 25 and 96, we start by multiplying 20 by 5 on a \"companion\" planet.\nHowever, this is incorrect.\nWe should not have to \"break\" our mathema"
+    },
+    "Compute 13 * 25 step by step.": {
+      "first_divergence_vs_solo": 3,
+      "first_divergence_vs_native": 1,
+      "finish": "stop",
+      "n": 154,
+      "text_head": "To find the total product, we can multiply the numbers we found to us, 2 and 1, and then add 1 to the result we get this value:\n\\[ 14 = 1(4) + 2 \\qquad \\text{an"
+    }
+  },
+  "bs2": {
+    "Compute 11 * 23 step by step.": {
+      "first_divergence_vs_solo": 1,
+      "text_head": "To compute the product 58 × 509, we have to multiply each digit in the first expression (10) by the entire expression and then, on the other side, the mean 物ASM"
+    },
+    "Compute 12 * 24 step by step.": {
+      "first_divergence_vs_solo": 7,
+      "text_head": "To find the product of 2 and 3, 3 * 3 = 8 * 60 = 24 multiplying the same ( 5,0 ) by 2 and 1 4 real solutions remaining in each round, so 3D 0 0.\n```\n12 * 24\n= ("
+    }
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "status": "COMPLETE",
+  "suite": "vision",
+  "expected": 4,
+  "observed": 4,
+  "sources": {
+    "chartqa": {
+      "responses": 2,
+      "scored_responses": 2,
+      "excluded_responses": 0,
+      "accuracy": 1.0,
+      "subsets": {
+        "human": {
+          "responses": 2,
+          "accuracy": 1.0
+        }
+      },
+      "mean_generated_tokens": 437.5,
+      "cap_hit_rate": 0.0,
+      "eos_rate": 1.0,
+      "extraction_failure_rate": 0.0,
+      "confidence_interval": {
+        "cluster_key": "image_path",
+        "weighting": "observation",
+        "point_metric": "accuracy",
+        "strata_key": null,
+        "estimable": true,
+        "mean": 1.0,
+        "std_error": 0.0,
+        "ci_lower": 1.0,
+        "ci_upper": 1.0,
+        "n_clusters": 2,
+        "n_observations": 2,
+        "unreliable_single_cluster": false
+      }
+    },
+    "ai2d": {
+      "responses": 2,
+      "scored_responses": 2,
+      "excluded_responses": 0,
+      "accuracy": 0.5,
+      "subsets": {
+        "ai2d": {
+          "responses": 2,
+          "accuracy": 0.5
+        }
+      },
+      "mean_generated_tokens": 17410.5,
+      "cap_hit_rate": 0.5,
+      "eos_rate": 0.5,
+      "extraction_failure_rate": 0.5,
+      "confidence_interval": {
+        "cluster_key": "image_path",
+        "weighting": "observation",
+        "point_metric": "accuracy",
+        "strata_key": null,
+        "estimable": true,
+        "mean": 0.5,
+        "std_error": 0.34874148107247094,
+        "ci_lower": 0.0,
+        "ci_upper": 1.0,
+        "n_clusters": 2,
+        "n_observations": 2,
+        "unreliable_single_cluster": false
+      }
+    }
+  },
+  "seconds": 0.8616464138031006,
+  "protocol": {
+    "suite": "vision",
+    "questions": 4,
+    "expected": 4,
+    "source_counts": {
+      "chartqa": 2,
+      "ai2d": 2
+    },
+    "samples": {
+      "chartqa": 1,
+      "ai2d": 1
+    },
+    "source_size_basis": {
+      "ocrbench": 1000,
+      "ai2d": 3088,
+      "chartqa": 2500,
+      "mmbench_en": 4377,
+      "mmbench_cn": 4329,
+      "mme": 2374,
+      "pope": 9000
+    },
+    "subset": true,
+    "k_override": null,
+    "gpus": "0",
+    "batch": 128,
+    "profile": "reference",
+    "max_new_tokens": 32768,
+    "seed": 20260912
+  },
+  "cpu_verifier_revision": "cpu_first_typed_tristate_final_answer_equivalence_v43"
+}

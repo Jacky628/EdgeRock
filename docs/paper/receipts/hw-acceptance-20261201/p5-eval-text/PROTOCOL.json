@@ -1,0 +1,53 @@
+{
+  "suite": "text",
+  "questions": 6,
+  "expected": 12,
+  "source_counts": {
+    "AIME2025": 2,
+    "IFEval": 2,
+    "LiveCodeBenchV6": 2
+  },
+  "samples": {
+    "AIME2025": 2,
+    "IFEval": 2,
+    "LiveCodeBenchV6": 2
+  },
+  "source_size_basis": {
+    "AIME2024": 30,
+    "AIME2025": 30,
+    "AIME2026": 30,
+    "ARC-C": 1172,
+    "ARC-E": 2376,
+    "BBEH": 4520,
+    "BBH": 6511,
+    "C-Eval": 1346,
+    "CMMLU": 11582,
+    "DROP": 9536,
+    "GPQA-Diamond": 198,
+    "GSM8K": 1319,
+    "HMMT2026": 33,
+    "HMMTFeb2025": 30,
+    "HMMTNov2025": 30,
+    "HellaSwag": 10042,
+    "HumanEval": 164,
+    "IFBench": 300,
+    "IFEval": 541,
+    "LiveCodeBenchV6": 1055,
+    "LogiQA2": 1572,
+    "MATH500": 500,
+    "MBPP": 500,
+    "MMLU": 14042,
+    "MMLUPro": 12032,
+    "MMLURedux": 5700,
+    "MuSR": 756,
+    "SuperGPQA": 26529,
+    "WinoGrande": 1267
+  },
+  "subset": true,
+  "k_override": 2,
+  "gpus": "0",
+  "batch": 8,
+  "profile": "fast",
+  "max_new_tokens": 16384,
+  "seed": 20260923
+}

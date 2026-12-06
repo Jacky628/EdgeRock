@@ -1,0 +1,95 @@
+\FloatBarrier
+\section{Training Supervision, Parameter-Matched Sidecars, and RMA Extension Equations}
+\label{app:theory-training}
+
+\subsection{Offline Post-Hoc Utility Proxies and Reference Four-Stage Curriculum}
+
+To resolve discrete top-$K$ gradient blocking (Theorem~\ref{thm:grad-blocking}) without leaking future context into the causal inference scorer $a_{t,g}=W_{a,2}\mathrm{SiLU}(W_{a,1}u_t)$, our training module (\texttt{runtime/training/scorer\_supervision.py}) computes post-hoc candidate utility targets $y_{k,g}$ offline under \texttt{torch.no\_grad()}. Given a training sequence of length $T$, let $q\in\{0,\ldots,T-1\}$ index supervised future query positions ($\texttt{labels}[q]\neq -100$) residing strictly after candidate $k$'s local window ($q-k\ge W_l$) and within a bounded future block horizon $H_b$ (default $H_b=4$ blocks) beyond $b(k)=\lfloor k/C\rfloor$. Let $w_{q,k,g,h}$ be query head $h$'s normalized RMA attention probability on candidate $k$ in KV group $g(h)=g$, and let $|g_{q,h}|$ be the query-conditioned signed gate magnitude in Equation~\ref{eq:committed-read}. We implement four selectable offline proxies:
+\begin{enumerate}
+\item \textbf{Gate-weighted attention mass (\texttt{attention\_mass}):}
+\begin{equation}
+y_{k,g} = \sum_{q:\,q-k\ge W_l}\frac{1}{|\mathcal H_g|}\sum_{h\in\mathcal H_g} |g_{q,h}|\,w_{q,k,g,h}.
+\label{eq:proxy-mass}
+\end{equation}
+\item \textbf{Value-norm-weighted attention (\texttt{value\_norm\_weighted\_attention}):}
+\begin{equation}
+y_{k,g} = \sum_{q:\,q-k\ge W_l}\|v_{k,g}\|_2\,\max_{h\in\mathcal H_g}\bigl(|g_{q,h}|\,w_{q,k,g,h}\bigr).
+\label{eq:proxy-vnorm}
+\end{equation}
+\item \textbf{Closed-form leave-one-out read-vector sensitivity (\texttt{read\_vector\_sensitivity}):}
+Since dropping candidate $k$ rescales remaining probabilities by $(1-w_{q,k,g,h})^{-1}$, the exact Euclidean perturbation to read vector $r_{q,h}$ is $\|r_{q,h}-r_{q,h}^{(-k)}\|_2=\frac{w_{q,k,g,h}}{1-w_{q,k,g,h}}\|v_{k,g}-r_{q,h}\|_2$, giving
+\begin{equation}
+y_{k,g} = \sum_{q:\,q-k\ge W_l}\max_{h\in\mathcal H_g}\!\left(|g_{q,h}|\,\frac{w_{q,k,g,h}}{\max(1-w_{q,k,g,h},10^{-4})}\|v_{k,g}-r_{q,h}\|_2\right).
+\label{eq:proxy-loo}
+\end{equation}
+\item \textbf{Counterfactual FP64 output KL (\texttt{counterfactual\_kl}):}
+For short calibration sequences, we run an intervention pass masking $(k,g)$ out of layer $l$'s committed bank and accumulate $\sum_{q:\,q-k\ge W_l}\mathrm{KL}\bigl(p_\theta(\cdot\mid x_{\le q})\,\|\,p_\theta^{(-(k,g))}(\cdot\mid x_{\le q})\bigr)$ in FP64.
+\end{enumerate}
+
+Table~\ref{tab:stage-recipes} documents our reference four-stage conversion curriculum (\texttt{runtime/training/stages.py}), implementing the stage progression sketched by Ji et al.~\cite{ji2026edgerock} with explicit scorer ranking weights $\lambda_{\mathrm{rank}}$. In stage $\mathrm{RLVR}$, the standard next-token loss $\mathcal L_{\mathrm{LM}}$ in Equation~\ref{eq:joint-loss} is replaced by a group-normalized policy gradient objective $\mathcal L_{\mathrm{PG}}=-\mathbb E[\hat A\,\bar\ell_{\mathrm{resp}}]$ with $\hat A=(R-\mu_R)/(\sigma_R+10^{-6})$ while retaining $\lambda_{\mathrm{rank}}\mathcal L_{\mathrm{rank}}$.
+
+\begin{table}[!htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\caption{Reference four-stage conversion curriculum implemented in our training pipeline (\texttt{runtime/training/stages.py}).}
+\label{tab:stage-recipes}
+\begin{tabularx}{\linewidth}{@{}llrrllY@{}}
+\toprule
+Stage & Backbone & Max len & $\lambda_{\mathrm{rank}}$ & Default LR & Utility proxy & Primary training objective\\
+\midrule
+$\mathrm{M0}$ & Frozen & 16,384 & $0.25$ & $2\times 10^{-4}$ & \texttt{attention\_mass} & Warm up $372.31\mathrm{M}$ RMA writer, scorer, projections, and gates\\
+$\mathrm{R}$ & Unfrozen & 65,536 & $0.10$ & $5\times 10^{-5}$ & \texttt{attention\_mass} & Joint long-context adaptation of GDN, SWA, MLP, and RMA\\
+$\mathrm{S}$ & Unfrozen & 32,768 & $0.10$ & $2\times 10^{-5}$ & \texttt{read\_vector\_sens.} & Supervised \texttt{<think>} reasoning and multimodal alignment\\
+$\mathrm{RLVR}$ & Unfrozen & 32,768 & $0.05$ & $1\times 10^{-6}$ & \texttt{attention\_mass} & Group-normalized policy optimization + ranking regularization\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Exact Integer Parameter-Matched Sidecar Construction}
+
+Our sidecar \texttt{ParameterMatchedSidecarMLP} (\texttt{runtime/training/ablations.py}) isolates the $+372{,}310{,}272$ RMA parameter budget ($P_l=46{,}538{,}784$ per layer across all eight layers in $\mathcal L_{\mathrm{RMA}}$) from persistent retrieval in controlled ablations by attaching a zero-KV parallel branch at each $l\in\mathcal L_{\mathrm{RMA}}$ consisting of:
+\begin{itemize}
+\item an RMSNorm of size $D=2{,}560$,
+\item a bias-free SwiGLU branch with hidden width $D_{\mathrm{side}}=\lfloor (P_l-D)/(3D)\rfloor=6{,}059$ ($3DD_{\mathrm{side}}=46{,}533{,}120$ parameters, down-projection zero-initialized so the layer matches the pretrained SWA residual at step~0), and
+\item an inert zero-multiplied residual vector of length $r_l=(P_l-D)\bmod(3D)=3{,}104$ so that $D+3DD_{\mathrm{side}}+r_l = 46{,}538{,}784 = P_l$ exactly per layer ($372{,}310{,}272$ across all 8 layers).
+\end{itemize}
+This enables exact integer parameter parity across the three-way confounding baselines (\texttt{source\_full\_attention}, \texttt{gdn\_swa\_no\_rma}, \texttt{gdn\_swa\_param\_matched}, and \texttt{gdn\_swa\_rma}).
+
+\subsection{Mathematical Specifications of the Four Backward-Compatible RMA Extensions}
+
+All four extensions default to disabled in \texttt{EdgeRockConfig}, preserve full compatibility with upstream EdgeRock-4B safetensors and the 9-field \texttt{IndependentMemoryState} tuple, and leave all eight frozen Hopper optimization files unmodified.
+
+\paragraph{1. Capacity-aware null logit in PyTorch and 4-split Hopper Triton Flash-decoding.}
+For group $g$'s valid anchor occupancy $n_g=\sum_{j=1}^{K}\mathbb I[\mathrm{pos}_{g,j}\ge 0]$, we replace $\ell_0=0$ with
+\begin{equation}
+\ell_{0,h}(n_g) = \mathbb I[n_g>0]\bigl(\log n_g + b_h^{\mathrm{null}}\bigr),
+\label{eq:cap-null}
+\end{equation}
+where $b_h^{\mathrm{null}}\in\mathbb R$ is a learnable per-head bias initialized to $0$. Under uniform zero anchor logits ($\ell_{ti,h}=0$), the null-slot probability simplifies to $\alpha_{0,h}=\frac{n_g e^{b_h^{\mathrm{null}}}}{n_g e^{b_h^{\mathrm{null}}}+n_g}=\sigma(b_h^{\mathrm{null}})$, invariant to $n_g\in\{1,\ldots,K\}$. In the Hopper Triton 4-split decode kernel (\texttt{\_read\_reduce} in \texttt{runtime/model/independent\_memory.py}), given per-split log-sum-exp maxima $m_s$ and denominators $d_s$ ($s\in\{0,1,2,3\}$), we stabilize reduction via
+\begin{equation}
+m^* = \max\!\bigl(\ell_{0,h}(n_g),\,\max_s m_s\bigr),\qquad
+\mathrm{den} = e^{\ell_{0,h}(n_g)-m^*} + \sum_{s=0}^{3} d_s e^{m_s-m^*},
+\label{eq:triton-reduce}
+\end{equation}
+and rescale the weighted value accumulator by $\mathrm{den}^{-1}$. On H100 SXM, Triton-vs-Torch BF16 maximum absolute differences are $0.0156$ (indexed prefill) and $0.0312$ (4-split decode).
+
+\paragraph{2. Quota, age-bias, causal EMA read-feedback, and block-end admission.}
+We implement four opt-in admission controls to counteract Proposition~\ref{prop:threshold-monotonicity} distractor lock-in:
+\begin{itemize}
+\item \emph{Associative static quota ($K=K_{\mathrm{long}}+K_{\mathrm{recent}}$):} Assigns the $K_{\mathrm{recent}}$ largest deduplicated source positions priority $10^{30}+t_i$ and fills the remaining $K_{\mathrm{long}}$ slots by descending $a_i$ with bidirectional backfill whenever one partition is underfilled.
+\item \emph{Prefix-scan-invariant linear age bias:} Evaluates $\tilde a_i=a_i+\lambda_{\mathrm{age}} t_i$; because the current step $t$ cancels in pairwise comparisons $(a_i-\lambda_{\mathrm{age}}(t-t_i))-(a_j-\lambda_{\mathrm{age}}(t-t_j))=\tilde a_i-\tilde a_j$, associativity (Proposition~\ref{prop:topk-invariant}) is preserved.
+\item \emph{Causal EMA read-feedback rescoring:} Tracks group-averaged non-null attention utilization $f_j\gets \rho f_j+(1-\rho)\bar w_j$ in auxiliary state outside the 9 dataclass fields and rescores surviving anchors at block commit $b+1$ via $\tilde a_j^{(b+1)}=a_j^{\mathrm{base}}+\alpha_{\mathrm{fb}}f_j-\beta_{\mathrm{fb}}\frac{(b+1)C-t_j}{C}$.
+\item \emph{Block-end contextualized admission:} Computes a mean-pooled summary vector strictly over the completed block $\mathcal B_b$ before scoring candidates in $\mathcal B_b$, preventing any cross-block leakage while enriching local salience context.
+\end{itemize}
+
+\paragraph{3. Iso-$72\,\mathrm{MiB}$ heterogeneous layer schedules.}
+With per-layer lists $(W_l,K_l)$ satisfying $\sum_{l\in\mathcal L_{\mathrm{RMA}}} W_l=\sum_{l\in\mathcal L_{\mathrm{RMA}}} K_l=8{,}192$, shifting $\Delta=512$ slots between early ($\{3,7,11,15\}$) and late ($\{19,23,27,31\}$) hybrid layers preserves the exact $72.00\,\mathrm{MiB}$ Tier-1 KV budget. For external vLLM and SGLang adapters whose page tables require uniform $W_l$, we enforce an explicit validation rule allowing heterogeneous $K_l$ while requiring uniform $W_l$.
+
+\paragraph{4. Conditional unrotated rank-$256$ two-hop retrieval.}
+When \texttt{two\_hop\_enabled} is active, after reading the first-hop vector $r_t^{(1)}$ from $\mathcal M_{b(t)}$, we refine the \emph{unrotated} query $\bar q_{t,h}$ before applying RoPE $R(\mathbf p_t)$:
+\begin{equation}
+\bar q_{t,h}^{(2)} = \operatorname{RMS}_{\gamma_{Q2}}\!\Bigl(\bar q_{t,h} + \eta_h\bigl[W_{\mathrm{up}}\,W_{\mathrm{down}}\operatorname{vec}(r_t^{(1)})\bigr]_h\Bigr),\qquad
+q_{t,h}^{(2)} = R(\mathbf p_t)\bar q_{t,h}^{(2)},
+\label{eq:two-hop}
+\end{equation}
+with $W_{\mathrm{down}}\in\mathbb R^{256\times 4096}$, $W_{\mathrm{up}}\in\mathbb R^{4096\times 256}$, and zero-initialized output scale $\gamma_h$ yielding $r_t=r_t^{(1)}+\gamma_h r_t^{(2)}$. Candidate writing and block admission occur strictly once per token (verified \texttt{total == 517} on H100 SXM).

@@ -1,0 +1,33 @@
+\section{Hybrid-State Serving Protocols: Prefix Snapshots and Transactional Speculation}
+\label{sec:serving}
+
+Standard LLM serving optimizations—paged prefix caching~\cite{pagedattention,sglang} and speculative decoding~\cite{speculative_leviathan,speculative_chen}—assume that KV states are append-only arrays whose prefixes can be shared by pointer and whose rejected suffixes can be truncated in place. EdgeRock's coupled state transition $\mathcal H_t=(\mathcal R_t,\mathcal L_t,\mathcal M_{b(t)},\mathcal C_t,\pi_t)$ breaks both assumptions: every token mutates GDN recurrent/convolution matrices, overwrites circular SWA ring slots, appends pending RMA candidates, and—whenever $t+1\equiv 0\pmod{256}$—executes an irreversible top-$K$ eviction and sort. Accordingly, external adapters (\texttt{vllm\_edgerock}, \texttt{sglang\_models}) disable prefix caching and speculative decoding. We design and implement exact reference protocols for both mechanisms inside the native single-request serving engine (\texttt{runtime/serving/}; complete pseudocode in Appendix~\ref{app:serving-ledger}).
+
+\subsection{Full-Hybrid Prefix Snapshot Caching and the Dense-Snapshot Trap}
+\label{sec:prefix-cache}
+
+Resuming an EdgeRock prefix of length $t$ requires jointly restoring all 24 GDN recurrent and convolution states, all eight chronologically unrolled SWA rings (resolving heterogeneous physical ring phases), all eight RMA committed banks and metadata, and final-token logits (avoiding re-consuming token $t-1$). To prevent silent cross-model or cross-mask aliasing, our \texttt{PrefixCacheKey} computes a SHA-256 digest over the \emph{entire} prefix token tuple (never only a trailing window), attention mask, positional encoding mode (\texttt{1d\_text} vs.\ \texttt{4d\_mrope}), layer capacity signature, precision contract, and tracked model parameter versions, while binding independent cache namespaces per model instance.
+
+\paragraph{Boundary pending elision and storage economics.}
+When a snapshot aligns with a commit boundary ($t\equiv 0\pmod C$), all eight RMA pending buffers are empty ($\forall l,\ \texttt{count}_l=0$). Our serializer automatically sets \texttt{pending\_omitted=True} and omits pending KV/score tensors—saving $8.00\,\mathrm{MiB}$ per snapshot (reducing a BF16 snapshot from $97.76$ to $\approx 89.76\,\mathrm{MiB}$)—and zero-initializes pending buffers upon restore. Crucially, constant per-sequence state does \emph{not} make dense multi-point prefix caching cheap: storing a snapshot at every $C=256$ boundary across a $128\mathrm{K}$ prefix would require $512\times 89.76\,\mathrm{MiB}\approx\mathbf{45\,\mathrm{GiB}}$. Practical deployment therefore demands endpoint or sparse-stride caching under strict LRU byte budgets (\texttt{--prefix-cache-max-bytes}, \texttt{--prefix-cache-stride}). Across all boundary points $t\in\{C-1,C,C+1,2C-1,2C,2C+1\}$, unit tests verify exact continuation logit and state equivalence against full cold prefill.
+
+\subsection{Transactional Speculative Decoding Across Commit Boundaries}
+\label{sec:speculative}
+
+Because verifying $K_{\mathrm{draft}}$ draft tokens can trigger mid-draft top-$K$ evictions in $\mathcal M_{b,g}$ alongside GDN and SWA ring overwrites, decrementing token counters cannot roll back rejected suffixes. Our \texttt{TransactionalSpeculativeDecoder} enforces exact transactional semantics (Algorithm~\ref{alg:speculative-decode}, Appendix~\ref{app:serving-ledger}):
+\begin{enumerate}
+\item Capture a confirmed full-hybrid snapshot $\mathcal S_t$ (omitting pending buffers whenever $t\equiv 0\pmod C$).
+\item Restore $\mathcal S_t$ into an isolated verification cache $\mathcal H_{\mathrm{ver}}$ and evaluate $K_{\mathrm{draft}}$ draft tokens causally—honoring mid-draft block commits whenever $t+i\equiv 0\pmod C$.
+\item Apply exact greedy matching or unbiased residual rejection sampling~\cite{speculative_leviathan,speculative_chen}, accepting with probability $\min(1, p_i(\hat y_i)/q_i(\hat y_i))$ and sampling corrections from $\mathrm{Normalize}(\max(0, p_i-q_i))$, while advancing the PRNG monotonically (never rolling back RNG state, which would bias acceptance).
+\item On full acceptance without EOS truncation, execute a zero-replay \emph{fast commit} adopting $\mathcal H_{\mathrm{ver}}$; otherwise restore $\mathcal S_t$ and replay strictly the accepted tokens to guarantee bitwise state equivalence to ordinary decoding.
+\end{enumerate}
+
+\paragraph{Net-speedup cost inequality.}
+Because transactional state management incurs snapshot/restore latency, partial-acceptance replay cost, and $O(m\,S_{\mathrm{history}})$ workspace memory, speculative decoding yields end-to-end wall-clock acceleration if and only if
+\begin{equation}
+\underbrace{T_{\mathrm{draft}} + T_{\mathrm{verify}} + T_{\mathrm{snapshot/restore}} + T_{\mathrm{replay}}}_{\text{per-step transactional cost (LHS)}}
+\;<\;
+\underbrace{\mathbb E[L_{\mathrm{emit}}]\,T_{\mathrm{ordinary/token}}}_{\text{expected ordinary decode budget (RHS)}}.
+\label{eq:speculative-speedup}
+\end{equation}
+Given our Section~\ref{sec:audit-ledger} finding that EdgeRock-4B ships no \texttt{mtp.*} weights, we implement a pluggable \texttt{DraftProposer} interface supporting both external draft models and a parameter-free $n$-gram prompt-lookup proposer, paired with an optional matched-baseline timer (\texttt{--speculative-measure-baseline}) that evaluates Equation~\ref{eq:speculative-speedup} empirically on target hardware.

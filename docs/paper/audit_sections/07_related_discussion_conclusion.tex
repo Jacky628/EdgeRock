@@ -1,0 +1,32 @@
+\section{Related Work, Limitations, and Conclusion}
+\label{sec:discussion}
+
+\subsection{Related Work}
+\label{sec:related}
+
+\paragraph{Linear-time backbones and bounded-memory hybrids.}
+Pure state-space and linear-recurrent models—Mamba~\cite{mamba}, RWKV-7~\cite{rwkv7}, xLSTM~\cite{xlstm,xlstm7b}—achieve $O(1)$ inference state but struggle on exact copying and multi-step associative bindings~\cite{repeatafterme}. Hybrid models pair recurrence with local sliding windows (RecurrentGemma~\cite{recurrentgemma}, Samba~\cite{samba}) or periodic full-attention layers (Qwen3.5~\cite{qwen35}, Kimi Linear~\cite{kimilinear}); the latter remain $\Omega(P+N)$ in KV space alongside MLA~\cite{deepseekv2}, sparse attention~\cite{deepseekv32,deepseekv4}, and KV quantization~\cite{kivi}. Selective memory augmentation methods—training-free eviction (StreamingLLM~\cite{streamingllm}, $\mathrm{H_2O}$~\cite{h2o}, SnapKV~\cite{snapkv}) and trainable anchor/eviction modules (AnLLM~\cite{anllm}, HOLA~\cite{hola}, AHN~\cite{ahn}, LTE~\cite{lte})—preceded EdgeRock-4B~\cite{ji2026edgerock}. Our study complements these architectural proposals by providing the first formal analysis of discrete top-$K$ gradient blocking, full-bank null dilution, causal failure attribution, and hybrid-state transactional serving on a frontier bounded-state checkpoint.
+
+\paragraph{Reproducibility audits and hybrid serving systems.}
+Modern serving stacks—vLLM~\cite{pagedattention}, SGLang~\cite{sglang}, FlashAttention-3/4~\cite{flashattention3,flashattention4}, and FlashInfer~\cite{flashinfer}—optimize paged KV caches, prefix sharing, and speculative decoding~\cite{speculative_leviathan,speculative_chen} primarily for stateless KV blocks. Recent hybrid linear-attention models complicate state checkpointing and CUDA-Graph capture. Our H100 SXM audit quantifies both the workload reality gap omitted by synthetic shared-prompt benchmarks and concrete engine-level regressions in PyPI vLLM vs.\ SGLang.
+
+\subsection{Limitations of Our Study}
+\label{sec:limitations}
+
+As an independent study conducted on an open-weight 4B release without access to Rock Matrix's proprietary pretraining corpora or multi-node training cluster, our work has four explicit scope boundaries:
+\begin{enumerate}
+\item \textbf{No full-scale 4B retraining of ablations or P1--P2 extensions:} While we release exact integer parameter-matched sidecar builders (\texttt{ParameterMatchedSidecarMLP}), our block-local ranking trainer, and four binary-compatible RMA extensions verified on CPU and Hopper Triton kernels, executing multi-trillion-token 4B retraining across all controlled baselines (\texttt{source\_full\_attention} under matched RLVR, \texttt{gdn\_swa\_no\_rma}, \texttt{gdn\_swa\_param\_matched}, and capacity-aware/two-hop variants) remains necessary future work to measure full-scale downstream accuracy deltas.
+\item \textbf{Inference-only attribution on the 29-benchmark trade-offs:} Because intermediate $\mathrm{M0}/\mathrm{R}/\mathrm{S}$ checkpoints of EdgeRock-4B are not publicly released, our re-analysis of the 8 gains / 21 regressions profile relies on the published final-checkpoint tables~\cite{ji2026edgerock}.
+\item \textbf{Reduced-scale verification of variable-binding attribution and synthetic multimodal stress:} Our 4-way counterfactual attribution classifier is verified under injected unit faults, and our \texttt{multimodal\_slot\_competition} stress track uses textual patch descriptors rather than raw continuous video streams. Running our attribution recorder over all 64 full-scale variable-binding contexts and real multi-image streams is an immediate low-cost follow-up.
+\item \textbf{Single-GPU serving scope:} Our native prefix-snapshot and transactional speculative protocols target $B=1$ single-request serving on one Hopper GPU; extending snapshot pools and transactional speculation into multi-tenant continuous batching inside vLLM/SGLang requires framework-level state-pool extensions.
+\end{enumerate}
+
+\subsection{Reproducibility Statement}
+\label{sec:reproducibility}
+
+All theoretical derivations, $+9{,}276$ lines of added training/diagnostic/extension/serving code, $114$ automated pytest tests (covering causality, scorer gradients, interventions, cluster-bootstrap inference, prefix snapshots, transactional rollback, and cloud watchdog safety), our figure generation script (\texttt{make\_figures.py}), and all $37$ H100 SXM hardware receipts are archived in our fork\ifanonymous~(anonymized artifact)\else~(\texttt{\PaperRepoURL})\fi, while keeping all eight upstream frozen Hopper optimization files strictly unmodified.
+
+\subsection{Conclusion}
+\label{sec:conclusion}
+
+Constant-memory hybrid architectures like EdgeRock-4B show that bounded persistent history and strong mathematical reasoning can coexist, yet turning an initial open-weight release into a reproducible, production-ready scientific paradigm demands more than headline benchmark ratios. Through an independent audit and extension of EdgeRock-4B, we resolved discrete top-$K$ scorer gradient blocking, characterized and mitigated full-bank null-slot dilution in Hopper Triton kernels, exposed three-way capability confounding and variable-binding attribution pitfalls, formalized full-hybrid prefix snapshotting and transactional speculative decoding, and established realistic H100 SXM workload and vLLM/SGLang serving boundaries. We hope our open-source diagnostic, ablation, and serving infrastructure accelerates rigorous controlled studies of next-generation bounded-state reasoning models.

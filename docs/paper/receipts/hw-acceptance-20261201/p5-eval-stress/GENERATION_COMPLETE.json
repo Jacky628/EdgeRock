@@ -1,0 +1,19 @@
+{
+  "status": "COMPLETE",
+  "expected": 16,
+  "observed": 16,
+  "seconds": 37.4118971824646,
+  "ranks": {
+    "0": {
+      "status": "COMPLETE",
+      "timestamp": 1796198312.970952,
+      "completed": 16,
+      "useful_decode_tokens": 3137,
+      "decode_seconds": 7.839521605987102,
+      "decode_tokens_per_second": 400.15196815125165,
+      "metrics_file": "rank-0-metrics.json"
+    }
+  },
+  "total_useful_decode_tokens": 3137,
+  "weighted_per_gpu_decode_tokens_per_second": 400.15196815125165
+}

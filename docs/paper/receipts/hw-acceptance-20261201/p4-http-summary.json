@@ -1,0 +1,20 @@
+{
+  "status": "PASSED",
+  "req1_seconds": 6.1043,
+  "req2_seconds": 4.8438,
+  "sse_seconds": 4.4543,
+  "speedup_ratio": 1.26,
+  "identical_reply": true,
+  "contains_391": true,
+  "usage_req1": {
+    "prompt_tokens": 1632,
+    "completion_tokens": 145,
+    "total_tokens": 1777
+  },
+  "usage_req2": {
+    "prompt_tokens": 1632,
+    "completion_tokens": 145,
+    "total_tokens": 1777
+  },
+  "sse_done_present": true
+}

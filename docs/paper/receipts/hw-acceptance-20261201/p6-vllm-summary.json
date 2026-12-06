@@ -1,0 +1,115 @@
+{
+  "status": "PASSED",
+  "framework": "vllm",
+  "execution_mode": "enforce_eager",
+  "upstream_cudagraph_note": "PyPI vllm==0.28.0 and vllm==0.29.0 exhibit an upstream GDN decode state corruption bug under compilation_config={mode:0, cudagraph_mode:FULL_DECODE_ONLY} even when EdgeRockMemory and EdgeRockDecoderLayer are completely disabled (pure Qwen3_5ForCausalLM). Under --enforce-eager, vllm_edgerock matches native EdgeRock greedy token IDs 100%; standalone EdgeRockMemory CUDAGraph capture+replay with PAD_SLOT_ID=-1 also passes with 0.0 max diff.",
+  "vllm_version": "0.29.0",
+  "torch_version": "2.13.0+cu130",
+  "transformers_version": "5.16.1",
+  "memory_cudagraph_pad_slot_check": {
+    "status": "PASSED",
+    "batch_size": 4,
+    "state_indices": [
+      1,
+      2,
+      3,
+      -1
+    ],
+    "valid_rows_max_diff_vs_eager": 0.0,
+    "slot_totals_after_replay": [
+      0,
+      301,
+      301,
+      301,
+      0
+    ],
+    "slot0_untouched": true,
+    "slot4_untouched": true
+  },
+  "bs1": {
+    "finish_reason": "length",
+    "usage": {
+      "prompt_tokens": 19,
+      "total_tokens": 619,
+      "completion_tokens": 600,
+      "prompt_tokens_details": null,
+      "completion_tokens_details": null
+    },
+    "seconds": 15.681,
+    "contains_391": true,
+    "common_prefix_chars_vs_native_greedy": {
+      "Compute 17 * 23.": 105,
+      "Compute 11 * 23 step by step.": 272,
+      "Compute 12 * 24 step by step.": 279,
+      "Compute 13 * 25 step by step.": 353
+    }
+  },
+  "bs3_concurrent": {
+    "finish_reasons": [
+      "stop",
+      "stop",
+      "stop"
+    ],
+    "usages": [
+      {
+        "prompt_tokens": 22,
+        "total_tokens": 150,
+        "completion_tokens": 128,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": null
+      },
+      {
+        "prompt_tokens": 22,
+        "total_tokens": 147,
+        "completion_tokens": 125,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": null
+      },
+      {
+        "prompt_tokens": 22,
+        "total_tokens": 205,
+        "completion_tokens": 183,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": null
+      }
+    ],
+    "expected_answers_matched": true,
+    "common_prefix_chars_vs_solo": [
+      81,
+      279,
+      353
+    ]
+  },
+  "concurrent_8_slot_reuse": {
+    "finish_reasons": [
+      "length",
+      "length",
+      "length",
+      "length",
+      "length",
+      "length",
+      "length",
+      "length"
+    ],
+    "completion_tokens": [
+      1600,
+      1600,
+      1600,
+      1600,
+      1600,
+      1600,
+      1600,
+      1600
+    ],
+    "seconds": [
+      43.49,
+      43.552,
+      43.552,
+      43.552,
+      86.832,
+      86.833,
+      86.832,
+      86.832
+    ]
+  }
+}

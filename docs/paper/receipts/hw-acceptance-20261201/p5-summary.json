@@ -1,0 +1,77 @@
+{
+  "stress": {
+    "status": "COMPLETE",
+    "observed": 16,
+    "expected": 16,
+    "sources": [
+      "multi_fact_density",
+      "multimodal_slot_competition",
+      "salient_distractor_flood",
+      "semantic_paraphrase",
+      "state_update_conflict",
+      "task_switch_revisit",
+      "unanswerable_abstention"
+    ]
+  },
+  "text": {
+    "status": "COMPLETE",
+    "observed": 12,
+    "expected": 12,
+    "sources": [
+      "AIME2025",
+      "IFEval",
+      "LiveCodeBenchV6"
+    ]
+  },
+  "memory": {
+    "status": "COMPLETE",
+    "observed": 2,
+    "expected": 2,
+    "sources": [
+      "structured_memory"
+    ]
+  },
+  "vision": {
+    "status": "COMPLETE",
+    "observed": 4,
+    "expected": 4,
+    "sources": [
+      "chartqa",
+      "ai2d"
+    ],
+    "source_scores": {
+      "chartqa": {
+        "responses": 2,
+        "scored_responses": 2,
+        "excluded_responses": 0,
+        "accuracy": 1.0,
+        "subsets": {
+          "human": {
+            "responses": 2,
+            "accuracy": 1.0
+          }
+        },
+        "mean_generated_tokens": 437.5,
+        "cap_hit_rate": 0.0,
+        "eos_rate": 1.0,
+        "extraction_failure_rate": 0.0
+      },
+      "ai2d": {
+        "responses": 2,
+        "scored_responses": 2,
+        "excluded_responses": 0,
+        "accuracy": 0.5,
+        "subsets": {
+          "ai2d": {
+            "responses": 2,
+            "accuracy": 0.5
+          }
+        },
+        "mean_generated_tokens": 17410.5,
+        "cap_hit_rate": 0.5,
+        "eos_rate": 0.5,
+        "extraction_failure_rate": 0.5
+      }
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "suite": "stress",
+  "questions": 16,
+  "expected": 16,
+  "source_counts": {
+    "multi_fact_density": 2,
+    "state_update_conflict": 2,
+    "semantic_paraphrase": 2,
+    "task_switch_revisit": 2,
+    "multimodal_slot_competition": 2,
+    "unanswerable_abstention": 4,
+    "salient_distractor_flood": 2
+  },
+  "samples": {
+    "multi_fact_density": 1,
+    "state_update_conflict": 1,
+    "semantic_paraphrase": 1,
+    "task_switch_revisit": 1,
+    "multimodal_slot_competition": 1,
+    "unanswerable_abstention": 1,
+    "salient_distractor_flood": 1
+  },
+  "source_size_basis": {
+    "multi_fact_density": 2,
+    "state_update_conflict": 2,
+    "task_switch_revisit": 2,
+    "semantic_paraphrase": 2,
+    "multimodal_slot_competition": 2,
+    "unanswerable_abstention": 4,
+    "salient_distractor_flood": 2
+  },
+  "subset": true,
+  "k_override": null,
+  "gpus": "0",
+  "batch": 4,
+  "profile": "fast",
+  "max_new_tokens": 131072,
+  "seed": 20260923,
+  "stress": {
+    "generation_settings": {
+      "seq_len": 4096,
+      "seed": 20260923,
+      "num_facts": 16,
+      "num_updates": 6,
+      "num_distractors": 12,
+      "num_switches": 12,
+      "num_patches": 16
+    },
+    "paired_controls": true,
+    "input": null,
+    "input_sha256": null,
+    "tokenizer": "/workspace/EdgeRock/checkpoints/EdgeRock-4B",
+    "length_basis": "full worker chat template",
+    "limit_unit": "contexts per track",
+    "answer_format": "single_exact_identifier",
+    "text_proxy_tracks": [
+      "task_switch_revisit",
+      "multimodal_slot_competition"
+    ]
+  }
+}

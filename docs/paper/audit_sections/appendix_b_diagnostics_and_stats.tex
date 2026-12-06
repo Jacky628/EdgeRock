@@ -1,0 +1,59 @@
+\FloatBarrier
+\section{Cluster-Bootstrap Inference, Causal Attribution Rules, and Seven-Track Stress Protocol}
+\label{app:diagnostics-stats}
+
+\subsection{Cluster-Level and Synchronized Paired Cluster-Bootstrap Inference}
+
+In multi-rollout reasoning evaluations ($K_{\mathrm{eval}}\in\{16,64\}$ rollouts per question) and multi-query long-context memory tests ($4$ queries per context), individual attempts within the same prompt or context share latent difficulty and exhibit strong intra-cluster correlation. Treating attempts as i.i.d.\ Bernoulli draws understates sampling variance and yields anti-conservative confidence intervals.
+
+Our evaluation scorer (\texttt{runtime/scoring/stats.py}) provides two non-parametric bootstrap estimators~\cite{cluster_bootstrap}—cluster-level \texttt{cluster\_bootstrap\_ci} and synchronized paired \texttt{paired\_cluster\_bootstrap\_ci}:
+\begin{enumerate}
+\item Partition scored records into $M$ disjoint clusters $\{G_1,\ldots,G_M\}$ keyed by \texttt{question\_id} (for text/vision benchmarks) or \texttt{context\_id} (for long-context/stress diagnostics).
+\item For each bootstrap replicate $r\in\{1,\ldots,B_{\mathrm{boot}}\}$ (default $B_{\mathrm{boot}}=2{,}000$, deterministic fixed seed), draw $M$ cluster indices $i_1,\ldots,i_M\stackrel{\text{i.i.d.}}{\sim}\mathrm{Uniform}\{1,\ldots,M\}$ and invoke the exact benchmark macro-aggregation callback $\hat\theta^{(r)}=T(G_{i_1},\ldots,G_{i_M})$ (preserving hierarchical subtask weights rather than flattening to attempt-level means).
+\item Report percentile $95\%$ confidence intervals $[\hat\theta_{(0.025)},\hat\theta_{(0.975)}]$. For comparing two checkpoints $A$ and $B$ evaluated on identical prompts, paired bootstrap reuses the \emph{same} resampled cluster indices $(i_1,\ldots,i_M)$ for both models to estimate $\Delta^{(r)}=T_A-T_B$, cancelling shared prompt-difficulty variance and returning a two-sided bootstrap $p$-value.
+\end{enumerate}
+
+\subsection{Formal 6-Class Four-Way Variable-Binding Causal Attribution Rules}
+
+To diagnose why EdgeRock-4B scores $53.1\%$ on long-range variable binding despite high retrieval sensitivity ($89.8\%$)~\cite{ji2026edgerock}, \texttt{run\_variable\_binding\_attribution} (\texttt{runtime/diagnostics/variable\_binding\_attribution.py}) runs five matched forward passes on a target query at position $T$ given tracked binding source token positions $\mathcal P^*$, correct target token $y^+$, and competing distractor token $y^-$. Defining the target-vs.-distractor logit margin $\Delta m(\mathcal I)=\ell_{y^+}(\mathcal I)-\ell_{y^-}(\mathcal I)$ under intervention $\mathcal I\in\{\mathrm{base},\mathrm{force},\mathrm{mask},\mathrm{ablate},\mathrm{refresh}\}$, where:
+\begin{itemize}
+\item $\mathrm{base}$ is the unmodified causal forward pass;
+\item $\mathrm{force}$ applies quarantined oracle forced retention (\texttt{is\_oracle\_diagnostic=True}, injecting $a_{p,g}\gets +10^6$ for $p\in\mathcal P^*$ across all RMA layers);
+\item $\mathrm{mask}$ retains $\mathcal P^*$ in $\mathcal M_{b(T)}$ under $\mathrm{force}$ while zeroing its written memory keys/values;
+\item $\mathrm{ablate}$ masks RMA reads at query position $T$;
+\item $\mathrm{refresh}$ appends a local SWA refresh echo of the binding statement inside the active $W=1{,}024$ window;
+\end{itemize}
+each example is deterministically classified in priority order:
+\begin{enumerate}
+\item \texttt{correct}: Baseline top-1 prediction equals $y^+$.
+\item \texttt{admission\_failure}: No position $p\in\mathcal P^*$ survives in $\mathcal M_{b(T)}$ under $\mathrm{base}$, and forced retention strictly improves logit margin ($\Delta m(\mathrm{force})>\Delta m(\mathrm{base})+10^{-5}$).
+\item \texttt{read\_gate\_closed}: Under $\mathrm{force}$, all RMA read gates are closed at query $T$: $\max_{l\in\mathcal L_{\mathrm{RMA}},\,h}|g_{T,h}^{(l)}|\le 10^{-6}$.
+\item \texttt{write\_representation\_failure}: Under $\mathrm{force}$, gates are open and $\mathcal P^*$ receives non-trivial query attention ($>10^{-4}$), yet the pre-gate read norm is $\le 10^{-6}$ and zeroing the written KV at $\mathcal P^*$ leaves margin unchanged ($|\Delta m(\mathrm{force})-\Delta m(\mathrm{mask})|\le 10^{-5}$).
+\item \texttt{read\_routing\_failure}: $\mathcal P^*$ survives under $\mathrm{force}$ with non-trivial written KV, yet total query attention mass on $\mathcal P^*$ is $\le 10^{-4}$ or mean null-slot probability satisfies $\bar\alpha_0\ge 0.50$.
+\item \texttt{reasoning\_utilization\_failure}: Under $\mathrm{base}$, $\mathcal P^*$ is retained and read with non-trivial causal effect ($|\Delta m(\mathrm{base})-\Delta m(\mathrm{ablate})|>10^{-4}$), yet the model still predicts incorrectly until local SWA refresh echoing boosts margin ($\Delta m(\mathrm{refresh})>\Delta m(\mathrm{base})+10^{-4}$).
+\end{enumerate}
+Cases matching none of the single-mechanism signatures (e.g., compound multi-fault failures or baseline model incapacity even with local refresh) are explicitly labeled \texttt{insufficient\_evidence} rather than force-assigned.
+
+\subsection{Deterministic Seven-Track Memory Stress Suite}
+
+To distinguish \emph{operational execution length} (bounded-memory decoding up to $256\mathrm{K}$ tokens) from \emph{effective semantic memory capacity} under realistic admission pressure, our \texttt{stress-gen} CLI command (implemented in \texttt{runtime/evaluation/stress\_suite.py}) generates a deterministic, seed-reproducible seven-track evaluation suite scored by \texttt{run.py evaluate --suite stress} (Table~\ref{tab:stress-tracks}).
+
+\begin{table}[!htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\caption{Our seven-track deterministic memory stress suite targeting failure modes implied by Propositions~\ref{prop:threshold-monotonicity}--\ref{prop:null-dilution}.}
+\label{tab:stress-tracks}
+\begin{tabularx}{\linewidth}{@{}lYY@{}}
+\toprule
+Stress track & Target failure mechanism & Scoring \& diagnostic metrics\\
+\midrule
+\texttt{multi\_fact\_density} & Capacity saturation as independent key--value facts scale toward $K=1{,}024$ & Exact-match recall vs.\ fact density\\
+\texttt{state\_update\_conflict} & Overwritten variable states when stale bindings retain higher write-time $a_{t,g}$ & Exact match + explicit \texttt{stale\_value\_error} rate\\
+\texttt{salient\_distractor\_flood} & Monotone threshold inflation ($\tau_{b,g}\uparrow$, Prop.~\ref{prop:threshold-monotonicity}) from high-salience bursts & Retention accuracy under distractor injection\\
+\texttt{task\_switch\_revisit} & Cross-topic context eviction followed by late-turn return to earlier premises & Revisit exact-match recovery\\
+\texttt{semantic\_paraphrase} & Non-lexical query-to-anchor routing beyond exact surface string matching & Paraphrase retrieval exact match\\
+\texttt{unanswerable\_abstention} & Null-slot dilution (Prop.~\ref{prop:null-dilution}) under absent targets with paired answerable controls & Abstention accuracy, \texttt{hallucination\_rate}, paired control accuracy\\
+\texttt{multimodal\_slot\_competition} & Textual patch descriptors competing with symbolic facts for shared RMA slots & Exact-match retention under visual-token flooding\\
+\bottomrule
+\end{tabularx}
+\end{table}
