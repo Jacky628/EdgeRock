@@ -6,12 +6,56 @@ from types import SimpleNamespace
 import sys
 import torch
 from torch import nn
-from sglang.srt.models.qwen3_5 import Qwen3_5ForCausalLM, Qwen3_5AttentionDecoderLayer
-from sglang.srt.layers.logits_processor import LogitsProcessor
-from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
-from sglang.srt.model_loader.weight_utils import default_weight_loader
-from sglang.srt.model_executor.forward_context import get_req_to_token_pool
+try:
+    from sglang.srt.models.qwen3_5 import Qwen3_5ForCausalLM, Qwen3_5AttentionDecoderLayer
+    from sglang.srt.layers.logits_processor import LogitsProcessor
+    from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
+    from sglang.srt.model_loader.weight_utils import default_weight_loader
+    from sglang.srt.model_executor.forward_context import get_req_to_token_pool
+except ImportError:
+    Qwen3_5ForCausalLM = nn.Module
+    Qwen3_5AttentionDecoderLayer = nn.Module
+    LogitsProcessor = None
+    ParallelLMHead = None
+    default_weight_loader = None
+    get_req_to_token_pool = None
+from configuration_edgerock import LayerMemorySpec
 from modeling_edgerock import IndependentGQAMemory, IndependentMemoryState, Qwen3_5TextRotaryEmbedding
+
+
+def validate_serving_layer_specs(config) -> dict[int, LayerMemorySpec]:
+    swa_layers = [int(i) for i in getattr(config, 'fixed_memory_swa_layers', ())]
+    specs: dict[int, LayerMemorySpec] = {}
+    for idx in swa_layers:
+        if hasattr(config, 'get_layer_memory_spec'):
+            specs[idx] = config.get_layer_memory_spec(idx)
+        else:
+            specs[idx] = LayerMemorySpec(
+                window=int(config.fixed_memory_swa_window),
+                capacity=int(config.independent_memory['capacity']),
+                max_commit_chunk=int(config.independent_memory['max_commit_chunk']),
+            )
+    windows = {s.window for s in specs.values()}
+    if len(windows) > 1:
+        raise ValueError(
+            f'Heterogeneous SWA window sizes {sorted(windows)} are not supported by uniform serving page tables; '
+            'keep window uniform and vary per-layer anchor capacity K_l.'
+        )
+    if hasattr(config, 'get_memory_settings'):
+        settings = config.get_memory_settings()
+        if settings.get('writer_mode') == 'shared_swa_kv' and any(spec.enabled for spec in specs.values()):
+            raise ValueError('shared_swa_kv requires native EdgeRock SWA projections; use the native Engine.')
+        if str(settings.get('admission_timing', 'arrival')) == 'block_end':
+            raise ValueError('Serving adapter does not support admission_timing="block_end"; use arrival/write_time.')
+        if bool(settings.get('feedback_enabled', False)):
+            raise ValueError('Serving adapter does not support feedback_enabled=True in CUDA kernel decode.')
+        if int(settings.get('quota_recent_slots', 0) or 0) != 0:
+            raise ValueError('Serving adapter does not support quota_recent_slots > 0 in CUDA kernel decode.')
+        if float(settings.get('age_decay_lambda', 0.0) or 0.0) != 0.0:
+            raise ValueError('Serving adapter does not support age_decay_lambda != 0 in CUDA kernel decode.')
+        if str(settings.get('admission_policy', 'learned')) != 'learned':
+            raise ValueError('Serving adapter currently supports admission_policy="learned" only in CUDA kernel decode.')
+    return specs
 
 
 class MemorySlots:
@@ -41,7 +85,7 @@ class MemorySlots:
 
 class EdgeRockMemory(IndependentGQAMemory):
     def __init__(self, config, layer_id):
-        super().__init__(config)
+        super().__init__(config, layer_idx=layer_id)
         self.layer_id = layer_id
         self.rotary_emb = Qwen3_5TextRotaryEmbedding(config)
         self.backend = 'cuda' if torch.version.hip is None else 'torch'
@@ -59,12 +103,16 @@ class EdgeRockMemory(IndependentGQAMemory):
         angles = positions.unsqueeze(0).expand(3, -1) if positions.ndim == 1 else positions
         embeddings = self.rotary_emb(hidden.unsqueeze(0), angles[:, None])
         if forward_batch.forward_mode.is_decode():
-            state = self.slots.state if self.backend == 'cuda' else self.slots.state.select(indices)
+            valid_mask = indices >= 0
+            state = self.slots.state if self.backend == 'cuda' else self.slots.state.select(indices.clamp_min(0))
             holder = SimpleNamespace(memory_state=state)
             output = super().forward(hidden[:, None], tuple(x.transpose(0, 1) for x in embeddings),
+                attention_mask=None if self.backend == 'cuda' else valid_mask[:, None],
                 cache_layer=holder, state_indices=indices if self.backend == 'cuda' else None).squeeze(1)
             if self.backend != 'cuda':
-                self.slots.state.scatter_(holder.memory_state, indices, torch.arange(len(indices), device=hidden.device))
+                valid_rows = valid_mask.nonzero(as_tuple=False).flatten()
+                if valid_rows.numel() > 0:
+                    self.slots.state.scatter_(holder.memory_state, indices[valid_rows], valid_rows)
             return output
         output = torch.empty_like(hidden)
         start = 0
@@ -104,10 +152,13 @@ class EdgeRockForCausalLM(nn.Module):
         self.lm_head = self.model.embed_tokens if config.tie_word_embeddings else ParallelLMHead(
             config.vocab_size, config.hidden_size, quant_config=quant_config, prefix='lm_head')
         self.logits_processor = LogitsProcessor(config)
+        specs = validate_serving_layer_specs(config)
         for index in config.fixed_memory_swa_layers:
             layer = self.model.layers[index]
+            layer.attn.sliding_window_size = specs[int(index)].window - 1
+            if not specs[int(index)].enabled:
+                continue
             layer.__class__ = EdgeRockDecoderLayer
-            layer.attn.sliding_window_size = config.fixed_memory_swa_window - 1
             layer.memory = EdgeRockMemory(config, index)
 
     @torch.no_grad()
@@ -125,8 +176,9 @@ class EdgeRockForCausalLM(nn.Module):
         def ordinary_weights():
             for name, value in weights:
                 if '.memory.' in name:
-                    default_weight_loader(parameters[name], value)
-                    loaded.add(name)
+                    if name in parameters:
+                        default_weight_loader(parameters[name], value)
+                        loaded.add(name)
                 else:
                     yield name, value
         loaded.update(Qwen3_5ForCausalLM.load_weights(self, ordinary_weights()))

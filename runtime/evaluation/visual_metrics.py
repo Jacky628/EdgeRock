@@ -278,6 +278,10 @@ def score_prediction(row, final_answer):
         raise ValueError(source)
     return {'score': float(score), 'prediction': prediction, 'extraction_failed': not extracted, **details}
 
+def accuracy(rows):
+    return sum(row['score'] for row in rows) / len(rows) if rows else None
+
+
 def aggregate_scores(rows):
     groups = defaultdict(list)
     for row in rows:
@@ -286,7 +290,10 @@ def aggregate_scores(rows):
     for source, values in groups.items():
         total = len(values)
         values = [row for row in values if not row.get('excluded_from_metric')]
-        entry = {'responses': total, 'scored_responses': len(values), 'excluded_responses': total - len(values), 'accuracy': sum((r['score'] for r in values)) / len(values)}
+        entry = {'responses': total, 'scored_responses': len(values), 'excluded_responses': total - len(values), 'accuracy': accuracy(values)}
+        if not values:
+            result[source] = entry
+            continue
         subsets = defaultdict(list)
         for row in values:
             subsets[row['subset']].append(row)

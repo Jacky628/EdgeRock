@@ -21,12 +21,16 @@ def prompt_text(prompt, messages=None):
 
 
 class Engine:
-    def __init__(self, model=ROOT, batch=1, profile='fast', backend='auto', device=None, dtype=None):
+    def __init__(self, model=ROOT, batch=1, profile='fast', backend='auto', device=None, dtype=None,
+                 prefix_cache=False, prefix_cache_max_bytes=None, prefix_cache_stride=None,
+                 speculative_draft_k=0, speculative_measure_baseline=False):
         import importlib.util
         import torch
         from transformers import AutoTokenizer
         self.torch = torch
         self.batch = batch
+        if (prefix_cache or speculative_draft_k) and batch != 1:
+            raise ValueError('Native prefix caching and speculative generation currently require --batch 1')
         self.device = torch.device(device or ('cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'))
         if backend == 'auto':
             accelerated = self.device.type == 'cuda' and torch.version.hip is None and torch.cuda.get_device_capability(self.device)[0] == 9
@@ -59,7 +63,15 @@ class Engine:
             self.operators = install_inference(self.model)
             from model.inference_kernels import cuda_graph_generate_top20_dynamic_refill
             self.benchmark_generate = cuda_graph_generate_top20_dynamic_refill
-            if profile == 'fast':
+            can_use_selected = (
+                getattr(self.model.config, 'num_hidden_layers', 32) == 32
+                and not (prefix_cache or speculative_draft_k)
+                and not (
+                    hasattr(self.model.config, 'has_experimental_memory_features')
+                    and self.model.config.has_experimental_memory_features()
+                )
+            )
+            if profile == 'fast' and can_use_selected:
                 from optimizations.b1_bf16_selected import install as install_selected
                 single_generate = install_selected(self.model)
                 if batch == 1:
@@ -70,6 +82,8 @@ class Engine:
                     self.operators['shared_bf16_weight_bytes'] = sharing['saved_bytes']
                     self.operators['bitwise_weight_checks'] = sharing['bitwise_weight_checks']
                 self.operators['selected_bf16_fusions'] = True
+            elif profile == 'fast':
+                self.operators['selected_bf16_fusions'] = False
         else:
             from model.fixed_memory import load_model
             self.model = load_model(model, backend='torch', torch_dtype=dtype,
@@ -78,6 +92,30 @@ class Engine:
         self.operators['gdn_norm_classes'] = sorted({type(m.norm).__module__ + '.' + type(m.norm).__name__
             for m in self.model.modules() if hasattr(m, 'recurrent_gated_delta_rule')})
         self.load_seconds = time.perf_counter() - start
+        self.configure_serving(prefix_cache=prefix_cache, prefix_cache_max_bytes=prefix_cache_max_bytes,
+            prefix_cache_stride=prefix_cache_stride, speculative_draft_k=speculative_draft_k,
+            speculative_measure_baseline=speculative_measure_baseline)
+
+    def configure_serving(self, *, prefix_cache=False, prefix_cache_max_bytes=None, prefix_cache_stride=None,
+                          speculative_draft_k=0, speculative_measure_baseline=False):
+        """Opt in to the single-request text serving reference path.
+
+        Cache entries belong to this Engine's model. Parameter versions are
+        tracked automatically; invalidate_model_prefix_cache(model) is required
+        after external writes that bypass PyTorch's version counter.
+        """
+        if (prefix_cache or speculative_draft_k) and self.batch != 1:
+            raise ValueError('Native prefix caching and speculative generation require batch=1')
+        if speculative_draft_k < 0:
+            raise ValueError('speculative_draft_k must be nonnegative')
+        if prefix_cache_stride is not None and prefix_cache_stride <= 0:
+            raise ValueError('prefix_cache_stride must be positive')
+        if prefix_cache_max_bytes is not None and prefix_cache_max_bytes < 0:
+            raise ValueError('prefix_cache_max_bytes must be nonnegative')
+        from serving.prefix_cache import PrefixSnapshotCache
+        self.prefix_cache = PrefixSnapshotCache(max_bytes=prefix_cache_max_bytes, snapshot_stride=prefix_cache_stride) if prefix_cache else None
+        self.speculative_draft_k = int(speculative_draft_k)
+        self.speculative_measure_baseline = bool(speculative_measure_baseline)
 
     def encode(self, rows):
         if not rows:
@@ -92,7 +130,14 @@ class Engine:
                    top_p=0.95, presence_penalty=0.0, seed=20260923, fixed=False,
                    mechanical=True, stop_interval=128, sampling_backend='triton_top20',
                    prefill_context=None,eos_ids=(248046,248044)):
-        if self.backend == 'torch':
+        if getattr(self, 'prefix_cache', None) is not None or getattr(self, 'speculative_draft_k', 0):
+            if prefill_context is not None:
+                raise ValueError('Prefix/speculative Engine mode currently supports text inputs only')
+            return self.run_serving_stream(stream, first, cap=cap, temperature=temperature, top_k=top_k,
+                top_p=top_p, presence_penalty=presence_penalty, seed=seed, fixed=fixed,
+                mechanical=mechanical, eos_ids=eos_ids, stop_interval=stop_interval)
+        has_exp = hasattr(self.model.config, 'has_experimental_memory_features') and self.model.config.has_experimental_memory_features()
+        if self.backend == 'torch' or has_exp:
             return self.run_torch_stream(stream, first, cap=cap, temperature=temperature, top_k=top_k,
                 top_p=top_p, presence_penalty=presence_penalty, seed=seed, fixed=fixed,
                 mechanical=mechanical, eos_ids=eos_ids, stop_interval=stop_interval)
@@ -256,6 +301,86 @@ class Engine:
                 peak_reserved_gib=torch.cuda.max_memory_reserved(self.device)/2**30)
         stream.finish(metrics)
         return metrics
+
+    def run_serving_stream(self, stream, first, *, cap, temperature, top_k, top_p, presence_penalty, seed,
+                           fixed, mechanical, eos_ids, stop_interval):
+        from dataclasses import asdict
+        from serving.speculative import NGramPromptLookupProposer, TransactionalSpeculativeDecoder, ordinary_generate, _synchronize
+        from scoring.protocols import mechanical_repetition_early_stop_patterns
+        import numpy as np
+
+        torch = self.torch
+        stream.initialize(first)
+        _synchronize(self.device)
+        started = time.perf_counter()
+        prefill_seconds = 0.0
+        first_prefill = 0.0
+        ttft = None
+        receipts = []
+        prefix_hits = 0
+        requests = 0
+        useful_decode = 0
+        try:
+            while stream.rows or not stream.exhausted:
+                if not stream.rows:
+                    stream.acquire([0], block=True)
+                    if not stream.rows:
+                        continue
+                row = stream.rows[0]
+                if row.get('vision_inputs') is not None:
+                    raise ValueError('Prefix/speculative Engine mode currently supports text inputs only')
+                ids, mask = stream.inputs([0], self.device)
+                positions = (mask.cumsum(-1) - 1).clamp_min(0)
+                attn_mask = None if bool(mask.all()) else mask
+                limit = min(cap, row.get('max_tokens', cap))
+
+                def stop(tokens):
+                    if not mechanical or fixed or len(tokens) < 1024 or len(tokens) % stop_interval:
+                        return False
+                    tail = tokens[-2048:]
+                    return bool(mechanical_repetition_early_stop_patterns(np.asarray([tail]), np.asarray([len(tail)]))[0])
+
+                options = dict(attention_mask=attn_mask, position_ids=positions, max_new_tokens=limit,
+                    temperature=temperature, top_k=top_k, top_p=top_p, presence_penalty=presence_penalty,
+                    eos_token_ids=() if fixed else eos_ids, seed=seed + int(row.get('sampling_id', row['attempt_id'])),
+                    prefix_cache=self.prefix_cache, on_tokens=lambda tokens: stream.push_tokens(0, tokens),
+                    stop_condition=stop, sampling_vocab_size=len(self.tokenizer))
+                if self.speculative_draft_k:
+                    decoder = TransactionalSpeculativeDecoder(self.model, NGramPromptLookupProposer(), draft_k=self.speculative_draft_k)
+                    result = decoder.generate(ids, measure_baseline=self.speculative_measure_baseline, **options)
+                    receipt = asdict(result['metrics'])
+                    receipts.append(receipt)
+                else:
+                    result = ordinary_generate(self.model, ids, **options)
+                    receipt = result
+                if requests == 0:
+                    first_prefill = receipt['prefill_seconds']
+                    ttft = receipt['time_to_first_token_seconds']
+                prefill_seconds += receipt['prefill_seconds']
+                prefix_hits += int(result['cache_hit'])
+                requests += 1
+                useful_decode += max(0, len(result['tokens']) - 1)
+                stream.emit(0, torch.tensor(result['tokens'], dtype=torch.long), result['stop_reason'])
+                del result, receipt
+                stream.progress(0, 1, 0, useful_decode, max(0, requests-1), elapsed=time.perf_counter()-started, prefill=prefill_seconds)
+            _synchronize(self.device)
+            wall = time.perf_counter() - started
+            decode_seconds = max(0.0, wall-prefill_seconds)
+            metrics = dict(backend=self.backend, execution_path='single_request_serving', model_load_seconds=self.load_seconds,
+                operators=self.operators, initial_prefill_seconds=first_prefill, refill_prefill_seconds=prefill_seconds-first_prefill,
+                generation_wall_seconds=wall, decode_seconds=decode_seconds, time_to_first_token_seconds=ttft,
+                decode_useful_token_events=useful_decode, decode_tokens_per_second=useful_decode/max(decode_seconds, 1e-9),
+                total_useful_generated_tokens=stream.completed_tokens, refilled=max(0, requests-1),
+                prefix_cache_hits=prefix_hits, speculative_requests=len(receipts), speculative_metrics=receipts)
+            if self.device.type == 'cuda':
+                metrics.update(peak_allocated_gib=torch.cuda.max_memory_allocated(self.device)/2**30,
+                    peak_reserved_gib=torch.cuda.max_memory_reserved(self.device)/2**30)
+            stream.finish(metrics)
+            return metrics
+        except Exception:
+            stream.pool.shutdown(wait=True)
+            stream.io_pool.shutdown(wait=True)
+            raise
 
 
 class Stream:

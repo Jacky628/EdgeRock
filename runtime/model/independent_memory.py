@@ -4,14 +4,16 @@ import triton as tr
 import triton.language as tl
 
 @tr.jit(do_not_specialize=['NB', 'S'])
-def _indexed_forward(Q, K, V, Ref, Out, NB, C: tl.constexpr, H: tl.constexpr, G: tl.constexpr, D: tl.constexpr, S, KB: tl.constexpr, CAP: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BD: tl.constexpr):
+def _indexed_forward(Q, K, V, Ref, Out, NullLogit, NB, C: tl.constexpr, H: tl.constexpr, G: tl.constexpr, D: tl.constexpr, S, KB: tl.constexpr, CAP: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BD: tl.constexpr):
     group = tl.program_id(1)
     g, block, b = (group % G, group // G % NB, group // (G * NB))
     m = tl.program_id(0) * BM + tl.arange(0, BM)
     d = tl.arange(0, BD)
-    row = ((b * NB + block).to(tl.int64) * C + m % C) * H + g * (H // G) + m // C
+    head_in_g = m // C
+    row = ((b * NB + block).to(tl.int64) * C + m % C) * H + g * (H // G) + head_in_g
     q = tl.load(Q + row[:, None] * D + d[None, :], (m[:, None] < C * (H // G)) & (d[None, :] < D), 0)
-    maximum = tl.zeros((BM,), tl.float32)
+    null_l = tl.zeros((BM,), tl.float32) if NullLogit is None else tl.load(NullLogit + group * (H // G) + head_in_g, m < C * (H // G), 0.0).to(tl.float32)
+    maximum = null_l
     denominator = tl.full((BM,), 1.0, tl.float32)
     acc = tl.zeros((BM, BD), tl.float32)
     key_batch = b if KB != 1 else 0
@@ -35,13 +37,23 @@ def _indexed_forward(Q, K, V, Ref, Out, NB, C: tl.constexpr, H: tl.constexpr, G:
         maximum = next_max
     tl.store(Out + row[:, None] * D + d[None, :], acc / denominator[:, None], (m[:, None] < C * (H // G)) & (d[None, :] < D))
 
-def indexed_gqa(query, key, value, references):
+def indexed_gqa(query, key, value, references, null_bias=None):
     query, key, value, references = (x.contiguous() for x in (query, key, value, references))
     b, blocks, chunk, heads, dim = query.shape
     groups, capacity = references.shape[-2:]
+    heads_per_group = heads // groups
+    null_logit = None
+    if null_bias is not None:
+        n_valid = (references >= 0).sum(dim=-1, keepdim=True).float()
+        bias_h = null_bias.detach().float().view(1, 1, groups, heads_per_group)
+        null_logit = torch.where(
+            n_valid > 0,
+            torch.log(n_valid.clamp_min(1.0)) + bias_h,
+            torch.zeros_like(bias_h),
+        ).expand(b, blocks, groups, heads_per_group).contiguous()
     shape = (blocks, chunk, heads, groups, dim, key.shape[1], key.shape[0], capacity)
     output = torch.empty_like(query)
-    _indexed_forward[tr.cdiv(chunk * (heads // groups), 64), b * blocks * groups](query, key, value, references, output, *shape, 64, 64, max(16, tr.next_power_of_2(dim)), num_warps=4, num_stages=1)
+    _indexed_forward[tr.cdiv(chunk * heads_per_group, 64), b * blocks * groups](query, key, value, references, output, null_logit, *shape, 64, 64, max(16, tr.next_power_of_2(dim)), num_warps=4, num_stages=1)
     return output
 
 @tr.jit
@@ -75,14 +87,15 @@ def _read_parts(Q, K, V, Pos, Acc, Max, Den, Indices, KS: tl.constexpr, MS: tl.c
     tl.store(Den + base, denominator, r < R)
 
 @tr.jit
-def _read_reduce(Acc, Max, Den, Out, R: tl.constexpr, D: tl.constexpr, SPLITS: tl.constexpr, BD: tl.constexpr):
+def _read_reduce(Acc, Max, Den, Out, NullLogit, R: tl.constexpr, D: tl.constexpr, SPLITS: tl.constexpr, BD: tl.constexpr):
     bg, r = (tl.program_id(0), tl.program_id(1))
     s, d = (tl.arange(0, SPLITS), tl.arange(0, BD))
     base = (bg * SPLITS + s) * R + r
     m = tl.load(Max + base)
-    maximum = tl.maximum(0.0, tl.max(m, 0))
+    null_l = 0.0 if NullLogit is None else tl.load(NullLogit + bg * R + r).to(tl.float32)
+    maximum = tl.maximum(null_l, tl.max(m, 0))
     scale = tl.exp(m - maximum)
-    den = tl.exp(-maximum) + tl.sum(tl.load(Den + base) * scale, 0)
+    den = tl.exp(null_l - maximum) + tl.sum(tl.load(Den + base) * scale, 0)
     acc = tl.load(Acc + base[:, None] * D + d[None, :], d[None, :] < D, 0)
     out = tl.sum(acc * scale[:, None], 0) / den
     tl.store(Out + (bg * R + r) * D + d, out, d < D)
@@ -174,7 +187,7 @@ def _advance(Count, Total, Active, Indices, CS: tl.constexpr, B: tl.constexpr, C
     tl.store(Count + row * CS, tl.where(count == C, 0, count), mask)
     tl.store(Total + row * CS, total, mask)
 
-def committed_gqa(query, state, indices=None):
+def committed_gqa(query, state, indices=None, null_bias=None):
     b, _, h, d = query.shape
     g, k = state.keys.shape[1:3]
     r, splits = (h // g, 4)
@@ -183,8 +196,15 @@ def committed_gqa(query, state, indices=None):
     maximum = torch.empty((b * g, splits, r), device=query.device, dtype=torch.float32)
     denominator = torch.empty_like(maximum)
     out = torch.empty_like(query)
+    if null_bias is not None:
+        pos = state.positions if indices is None else state.positions.index_select(0, indices.clamp_min(0))
+        n_valid = (pos >= 0).sum(dim=-1, keepdim=True).float()
+        b_h = null_bias.float().view(1, g, r)
+        null_logit = torch.where(n_valid > 0, torch.log(n_valid.clamp_min(1.0)) + b_h, torch.zeros_like(b_h)).expand(b, g, r).contiguous()
+    else:
+        null_logit = None
     _read_parts[b * g, splits](query, state.keys, state.values, state.positions, acc, maximum, denominator, indices, state.keys.stride(0), state.positions.stride(0), g, r, d, k, splits, span, max(32, tr.next_power_of_2(d)), max(16, tr.next_power_of_2(r)), 64, num_stages=1)
-    _read_reduce[b * g, r](acc, maximum, denominator, out, r, d, splits, tr.next_power_of_2(d))
+    _read_reduce[b * g, r](acc, maximum, denominator, out, null_logit, r, d, splits, tr.next_power_of_2(d))
     return out
 
 def commit_decode(key, value, scores, active, chunk, state, indices=None):

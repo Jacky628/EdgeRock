@@ -6,6 +6,7 @@ from dataclasses import dataclass, fields
 import importlib
 import math
 from types import SimpleNamespace
+import weakref
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -19,9 +20,28 @@ except ImportError:
 def _cuda_module(name):
     return importlib.import_module("model." + name)
 
-def _gqa_tile(query, key, value, references):
+def _gqa_tile(query, key, value, references, null_bias=None):
     batch, blocks, chunk, heads, dim = query.shape
     groups, capacity = references.shape[-2:]
+    if null_bias is not None:
+        heads_per_group = heads // groups
+        valid = references >= 0
+        n_valid = valid.sum(dim=-1, keepdim=True)
+        q_f = query.reshape(batch, blocks, chunk, groups, heads_per_group, dim).permute(0, 1, 3, 4, 2, 5).float()
+        k_f = key.unsqueeze(3).float()
+        v_f = value.unsqueeze(3).float()
+        logits = torch.matmul(q_f, k_f.transpose(-1, -2)) / math.sqrt(dim)
+        logits = logits.masked_fill(~valid[:, :, :, None, None, :], -math.inf)
+        bias_h = null_bias.float().view(1, 1, groups, heads_per_group, 1, 1)
+        n_g = n_valid.float()[:, :, :, None, :, None]
+        null_logit = torch.where(
+            n_g > 0,
+            torch.log(n_g.clamp_min(1.0)) + bias_h,
+            torch.zeros_like(bias_h),
+        ).expand(batch, blocks, groups, heads_per_group, chunk, 1)
+        weights = torch.cat((logits, null_logit), dim=-1).softmax(dim=-1)[..., :-1]
+        out = torch.matmul(weights, v_f).to(query.dtype)
+        return out.permute(0, 1, 4, 2, 3, 5).reshape(batch, blocks, chunk, heads, dim)
     key = F.pad(key, (0, 0, 0, 1)).reshape(batch * blocks * groups, 1, capacity + 1, dim)
     value = F.pad(value, (0, 0, 0, 1)).reshape_as(key)
     mask = F.pad(references >= 0, (0, 1), value=True)
@@ -31,14 +51,20 @@ def _gqa_tile(query, key, value, references):
     output = output.reshape(batch, blocks, heads, chunk, dim).permute(0, 1, 3, 2, 4)
     return output
 
-def indexed_gqa_torch(query, key, value, references):
+def indexed_gqa_torch(query, key, value, references, null_bias=None):
     b = torch.arange(key.shape[0], device=query.device)[:, None, None, None]
     g = torch.arange(key.shape[2], device=query.device)[None, None, :, None]
     output = torch.empty_like(query)
     blocks_per_tile = max(1, (8 * 1024 * 1024) // (query.shape[0] * key.shape[2] * (references.shape[-1] + 1) * key.shape[-1]))
     for start in range(0, query.shape[1], blocks_per_tile):
         refs = references[:, start:start + blocks_per_tile]
-        output[:, start:start + blocks_per_tile] = _gqa_tile(query[:, start:start + blocks_per_tile], key[b, refs.clamp_min(0), g], value[b, refs.clamp_min(0), g], refs)
+        output[:, start:start + blocks_per_tile] = _gqa_tile(
+            query[:, start:start + blocks_per_tile],
+            key[b, refs.clamp_min(0), g],
+            value[b, refs.clamp_min(0), g],
+            refs,
+            null_bias=null_bias,
+        )
     return output
 
 INDEPENDENT_MEMORY_REVISION = 'qwen35-text-original-gdn-swa-independent-gqa-memory-v1'
@@ -59,23 +85,83 @@ def select_topk(scores, positions, references, capacity):
         result = [F.pad(x, (0, missing), value=value) for x, value in zip(result, (-math.inf, -1, -1))]
     return tuple(result)
 
-def merge_topk(left, right, capacity):
-    return select_topk(*(torch.cat((a, b), -1) for a, b in zip(left, right)), capacity)
+def select_quota_topk(scores, positions, references, capacity, quota_recent_slots: int = 0):
+    if int(quota_recent_slots) <= 0:
+        return select_topk(scores, positions, references, capacity)
+    k_r = min(int(quota_recent_slots), int(capacity))
+    positions = positions.long().masked_fill(references < 0, -1)
+    scores = scores.float().masked_fill(references < 0, -math.inf)
+    order = positions.masked_fill(references < 0, torch.iinfo(torch.long).max).argsort(dim=-1, stable=True)
+    scores, positions, references = [x.gather(-1, order) for x in (scores, positions, references)]
+    if positions.shape[-1] > 1:
+        dup = (references[..., :-1] >= 0) & (positions[..., :-1] == positions[..., 1:])
+        if dup.any():
+            keep_mask = F.pad(~dup, (0, 1), value=True)
+            references = references.masked_fill(~keep_mask, -1)
+            positions = positions.masked_fill(~keep_mask, -1)
+            scores = scores.masked_fill(~keep_mask, -math.inf)
+    valid = references >= 0
+    pos_key = torch.where(valid, positions, torch.full_like(positions, -1))
+    rec_order = pos_key.argsort(dim=-1, descending=True, stable=True)
+    rec_rank = torch.zeros_like(rec_order)
+    rec_rank.scatter_(-1, rec_order, torch.arange(positions.shape[-1], device=positions.device).expand_as(rec_order))
+    in_recent = valid & (rec_rank < k_r)
+    priority = torch.where(
+        in_recent,
+        torch.full_like(scores, 1e30) + positions.float(),
+        torch.where(valid, scores, torch.full_like(scores, -math.inf)),
+    )
+    sel_order = priority.argsort(dim=-1, descending=True, stable=True)[..., :capacity]
+    result = [x.gather(-1, sel_order) for x in (scores, positions, references)]
+    missing = capacity - sel_order.shape[-1]
+    if missing:
+        result = [F.pad(x, (0, missing), value=value) for x, value in zip(result, (-math.inf, -1, -1))]
+    return tuple(result)
 
-def exclusive_prefix_topk(scores, positions, references, capacity):
+def merge_topk(left, right, capacity, quota_recent_slots: int = 0):
+    return select_quota_topk(*(torch.cat((a, b), -1) for a, b in zip(left, right)), capacity, quota_recent_slots)
+
+def exclusive_prefix_topk(scores, positions, references, capacity, quota_recent_slots: int = 0):
     count = scores.shape[1]
     size = 1 << (count - 1).bit_length()
-    leaf = select_topk(scores.detach(), positions, references, capacity)
+    leaf = select_quota_topk(scores.detach(), positions, references, capacity, quota_recent_slots)
     levels = [tuple((F.pad(x, (0, 0, 0, 0, 0, size - count), value=v) for x, v in zip(leaf, (-math.inf, -1, -1))))]
     while levels[-1][0].shape[1] > 1:
         previous = levels[-1]
-        levels.append(merge_topk(tuple((x[:, 0::2] for x in previous)), tuple((x[:, 1::2] for x in previous)), capacity))
+        levels.append(merge_topk(tuple((x[:, 0::2] for x in previous)), tuple((x[:, 1::2] for x in previous)), capacity, quota_recent_slots))
     prefix = tuple((torch.full_like(x, v) for x, v in zip(levels[-1], (-math.inf, -1, -1))))
     for children in reversed(levels[:-1]):
-        right = merge_topk(prefix, tuple((x[:, 0::2] for x in children)), capacity)
+        right = merge_topk(prefix, tuple((x[:, 0::2] for x in children)), capacity, quota_recent_slots)
         prefix = tuple((torch.stack((a, b), 2).flatten(1, 2) for a, b in zip(prefix, right)))
-    final = merge_topk(tuple((x[:, count - 1:count] for x in prefix)), tuple((x[:, count - 1:count] for x in leaf)), capacity)
+    final = merge_topk(tuple((x[:, count - 1:count] for x in prefix)), tuple((x[:, count - 1:count] for x in leaf)), capacity, quota_recent_slots)
     return tuple((torch.cat((x[:, :count], y), 1) for x, y in zip(prefix, final)))
+
+def make_capacity_schedule(config, mode: str = 'uniform') -> dict[int, dict[str, int]]:
+    swa_layers = [int(i) for i in getattr(config, 'fixed_memory_swa_layers', ())]
+    settings = config.get_memory_settings() if hasattr(config, 'get_memory_settings') else config.independent_memory
+    base_w = int(getattr(config, 'fixed_memory_swa_window', 1024))
+    base_k = int(settings['capacity'])
+    base_c = int(settings['max_commit_chunk'])
+    delta = min(base_w, base_k) // 2
+    half = len(swa_layers) // 2
+    schedule: dict[int, dict[str, int]] = {}
+    for idx_pos, layer_idx in enumerate(swa_layers):
+        if mode == 'uniform':
+            w, k = base_w, base_k
+        elif mode == 'early_window_late_anchor':
+            if idx_pos < half:
+                w, k = base_w + delta, base_k - delta
+            else:
+                w, k = base_w - delta, base_k + delta
+        elif mode == 'late_window_early_anchor':
+            if idx_pos < half:
+                w, k = base_w - delta, base_k + delta
+            else:
+                w, k = base_w + delta, base_k - delta
+        else:
+            raise ValueError(f'Unknown capacity schedule mode: {mode}')
+        schedule[layer_idx] = {'window': int(w), 'capacity': int(k), 'max_commit_chunk': int(base_c)}
+    return schedule
 
 @dataclass
 class IndependentMemoryState:
@@ -96,15 +182,42 @@ class IndependentMemoryState:
         return cls(torch.zeros(shape, device=device, dtype=dtype), torch.zeros(shape, device=device, dtype=dtype), torch.full(shape[:-1], -math.inf, device=device, dtype=torch.float32), torch.full(shape[:-1], -1, device=device, dtype=torch.int32), torch.zeros(pending, device=device, dtype=dtype), torch.zeros(pending, device=device, dtype=dtype), torch.full(pending[:-1], -math.inf, device=device, dtype=torch.float32), torch.zeros(batch, device=device, dtype=torch.long), torch.zeros(batch, device=device, dtype=torch.long))
 
     def select(self, indices):
-        return type(self)(*(getattr(self, f.name).index_select(0, indices.to(self.keys.device)) for f in fields(self)))
+        idx = indices.to(self.keys.device)
+        out = type(self)(*(getattr(self, f.name).index_select(0, idx) for f in fields(self)))
+        for aux in ('_feedback_ema', '_pending_u', '_feedback_base_scores'):
+            val = getattr(self, aux, None)
+            if isinstance(val, torch.Tensor):
+                setattr(out, aux, val.index_select(0, indices.to(val.device)))
+        return out
 
     def repeat(self, repeats):
-        return type(self)(*(getattr(self, f.name).repeat_interleave(repeats, 0) for f in fields(self)))
+        out = type(self)(*(getattr(self, f.name).repeat_interleave(repeats, 0) for f in fields(self)))
+        for aux in ('_feedback_ema', '_pending_u', '_feedback_base_scores'):
+            val = getattr(self, aux, None)
+            if isinstance(val, torch.Tensor):
+                setattr(out, aux, val.repeat_interleave(repeats, 0))
+        return out
 
-    def scatter_(self, source, target_indices, source_indices):
+    def scatter_(self, source, target_indices, source_indices=None):
+        if source_indices is None:
+            source_indices = torch.arange(target_indices.numel(), device=target_indices.device)
         for f in fields(self):
             target, value = (getattr(self, f.name), getattr(source, f.name))
             target.index_copy_(0, target_indices.to(target.device), value.index_select(0, source_indices.to(value.device)).to(target.device))
+        for aux in ('_feedback_ema', '_pending_u', '_feedback_base_scores'):
+            tgt_val = getattr(self, aux, None)
+            src_val = getattr(source, aux, None)
+            if src_val is None and tgt_val is not None:
+                if aux == '_feedback_base_scores':
+                    src_val = source.scores
+                else:
+                    tgt_val.index_fill_(0, target_indices.to(tgt_val.device), 0)
+            if isinstance(src_val, torch.Tensor):
+                if not isinstance(tgt_val, torch.Tensor) or tgt_val.shape[1:] != src_val.shape[1:]:
+                    tgt_shape = (self.keys.shape[0], *src_val.shape[1:])
+                    tgt_val = self.scores.clone() if aux == '_feedback_base_scores' else torch.zeros(tgt_shape, dtype=src_val.dtype, device=self.keys.device)
+                    setattr(self, aux, tgt_val)
+                tgt_val.index_copy_(0, target_indices.to(tgt_val.device), src_val.index_select(0, source_indices.to(src_val.device)).to(tgt_val.device))
 
     def reset_(self, rows=None):
         for f in fields(self):
@@ -114,69 +227,218 @@ class IndependentMemoryState:
                 value.fill_(fill)
             else:
                 value.index_fill_(0, rows.to(value.device), fill)
+        for aux in ('_feedback_ema', '_pending_u', '_feedback_base_scores'):
+            val = getattr(self, aux, None)
+            if isinstance(val, torch.Tensor):
+                if rows is None:
+                    val.fill_(-math.inf if aux == '_feedback_base_scores' else 0)
+                else:
+                    val.index_fill_(0, rows.to(val.device), -math.inf if aux == '_feedback_base_scores' else 0)
 
     def to_(self, device):
         for f in fields(self):
             setattr(self, f.name, getattr(self, f.name).to(device, non_blocking=True))
+        for aux in ('_feedback_ema', '_pending_u', '_feedback_base_scores'):
+            val = getattr(self, aux, None)
+            if isinstance(val, torch.Tensor):
+                setattr(self, aux, val.to(device, non_blocking=True))
 
 class IndependentGQAMemory(nn.Module):
 
-    def __init__(self, config):
+    def __init__(self, config, layer_idx: int | None = None):
         super().__init__()
+        self.layer_idx = layer_idx
         self.backend = getattr(config, 'backend', 'torch')
-        settings = config.independent_memory
+        settings = config.get_memory_settings() if hasattr(config, 'get_memory_settings') else config.independent_memory
+        default_layer = int(config.fixed_memory_swa_layers[0]) if getattr(config, 'fixed_memory_swa_layers', None) else 0
+        spec = config.get_layer_memory_spec(default_layer if layer_idx is None else layer_idx) if hasattr(config, 'get_layer_memory_spec') else None
         self.hidden_size, self.heads = (config.hidden_size, config.num_attention_heads)
         self.groups, self.dim = (config.num_key_value_heads, config.head_dim)
-        self.capacity, self.max_chunk = (settings['capacity'], settings['max_commit_chunk'])
-        self.window = config.fixed_memory_swa_window
+        self.capacity = int(spec.capacity) if spec is not None else int(settings['capacity'])
+        self.max_chunk = int(spec.max_commit_chunk) if spec is not None else int(settings['max_commit_chunk'])
+        self.window = int(spec.window) if spec is not None else int(config.fixed_memory_swa_window)
+        self.writer_mode = str(settings.get('writer_mode', 'swiglu'))
+        self.admission_policy = str(settings.get('admission_policy', 'learned'))
+        self.random_admission_seed = int(settings.get('random_admission_seed', 20260923))
+        self.detach_scorer_input = bool(settings.get('detach_scorer_input', True))
+        self.null_logit_mode = str(settings.get('null_logit_mode', 'zero'))
+        self.quota_recent_slots = int(settings.get('quota_recent_slots', 0) or 0)
+        self.age_decay_lambda = float(settings.get('age_decay_lambda', 0.0) or 0.0)
+        self.feedback_enabled = bool(settings.get('feedback_enabled', False))
+        self.feedback_rho = float(settings.get('feedback_rho', 0.9))
+        self.feedback_alpha = float(settings.get('feedback_alpha', settings.get('feedback_lambda', 0.5)))
+        self.feedback_beta = float(settings.get('feedback_beta', settings.get('age_penalty_mu', 0.1)))
+        self.admission_timing = str(settings.get('admission_timing', 'write_time'))
+        self.two_hop_enabled = bool(spec.two_hop) if spec is not None else bool(settings.get('two_hop_enabled', False))
+        self.two_hop_rank = int(settings.get('two_hop_rank', 256) or 256)
+        init_eta = float(settings.get('two_hop_eta', settings.get('two_hop_init_eta', 0.1)))
+        init_gamma = float(settings.get('two_hop_gamma', settings.get('two_hop_init_gamma', 0.0)))
+        self._swa_attn_ref = None
+        self._last_raw_scores = None
+        self._last_valid_mask = None
+        self._last_hidden_u = None
+        self._last_q_unrot = None
+        self._last_decode_read_positions = None
+        self._capture_admission_scores = False
+        self._diagnostics_recorder = None
+        self._intervention_spec = None
         hidden, dim, rank, intermediate = (self.hidden_size, self.dim, settings['admission_rank'], settings['writer_intermediate_size'])
         self.input_norm = Qwen3_5RMSNorm(hidden, eps=config.rms_norm_eps)
         self.q_norm = Qwen3_5RMSNorm(dim, eps=config.rms_norm_eps)
-        self.k_norm = Qwen3_5RMSNorm(dim, eps=config.rms_norm_eps)
-        for name, n_in, n_out in (('q_proj', hidden, self.heads * dim), ('k_proj', hidden, self.groups * dim), ('v_proj', hidden, self.groups * dim), ('o_proj', self.heads * dim, hidden), ('write_gate_proj', hidden, intermediate), ('write_up_proj', hidden, intermediate), ('write_down_proj', intermediate, hidden), ('admission_down', hidden, rank), ('admission_up', rank, self.groups)):
+        if self.writer_mode != 'shared_swa_kv':
+            self.k_norm = Qwen3_5RMSNorm(dim, eps=config.rms_norm_eps)
+        proj_specs = [('q_proj', hidden, self.heads * dim)]
+        if self.writer_mode != 'shared_swa_kv':
+            proj_specs.extend([('k_proj', hidden, self.groups * dim), ('v_proj', hidden, self.groups * dim)])
+        proj_specs.append(('o_proj', self.heads * dim, hidden))
+        if self.writer_mode == 'swiglu':
+            proj_specs.extend([('write_gate_proj', hidden, intermediate), ('write_up_proj', hidden, intermediate), ('write_down_proj', intermediate, hidden)])
+        proj_specs.extend([('admission_down', hidden, rank), ('admission_up', rank, self.groups)])
+        for name, n_in, n_out in proj_specs:
             setattr(self, name, nn.Linear(n_in, n_out, bias=False))
         self.read_scale = nn.Parameter(torch.zeros(self.heads))
         self.read_gate_weight = nn.Parameter(torch.zeros(self.heads, dim))
         self.read_gate_bias = nn.Parameter(torch.zeros(self.heads))
+        if self.null_logit_mode == 'capacity_aware':
+            self.null_bias = nn.Parameter(torch.zeros(self.heads))
+        if self.two_hop_enabled:
+            self.two_hop_down = nn.Linear(self.heads * dim, self.two_hop_rank, bias=False)
+            self.two_hop_up = nn.Linear(self.two_hop_rank, self.heads * dim, bias=False)
+            self.q2_norm = Qwen3_5RMSNorm(dim, eps=config.rms_norm_eps)
+            self.two_hop_eta = nn.Parameter(torch.full((self.heads,), init_eta))
+            self.two_hop_gamma = nn.Parameter(torch.full((self.heads,), init_gamma))
         for module in self.modules():
             if isinstance(module, nn.Linear):
                 nn.init.normal_(module.weight, std=config.initializer_range)
-        nn.init.zeros_(self.write_down_proj.weight)
+        if hasattr(self, 'write_down_proj'):
+            nn.init.zeros_(self.write_down_proj.weight)
         nn.init.zeros_(self.admission_up.weight)
+        if self.two_hop_enabled:
+            nn.init.zeros_(self.two_hop_up.weight)
 
     def _write_kv(self, u, position_embeddings):
+        if u.shape[0] == 0:
+            empty_k = u.new_empty((0, self.groups, self.dim))
+            empty_v = u.new_empty((0, self.groups, self.dim))
+            return (empty_k, empty_v)
+        if self.writer_mode == 'shared_swa_kv':
+            swa = self._swa_attn_ref() if self._swa_attn_ref is not None else None
+            if swa is None:
+                raise RuntimeError('shared_swa_kv writer_mode requires a live parent SWA attention reference (_swa_attn_ref)')
+            key = swa.k_norm(swa.k_proj(u).unflatten(-1, (self.groups, self.dim)))
+            value = swa.v_proj(u).unflatten(-1, (self.groups, self.dim)).contiguous()
+            cos, sin = (x[:, None] for x in position_embeddings)
+            return (_memory_rope(key, cos, sin), value)
         packed = hasattr(self, '_inference_writer_gate_up')
-
-        def write(x):
-            if packed:
-                triton_qwen35_silu_mul = _cuda_module('inference_kernels').triton_qwen35_silu_mul
-                activation = F.linear(x, self._inference_writer_gate_up)
-                if x.is_cuda and x.dtype == torch.bfloat16:
-                    activation = triton_qwen35_silu_mul(activation, self.write_up_proj.out_features)
-                else:
-                    gate, up = activation.chunk(2, -1)
-                    activation = F.silu(gate) * up
-                return x + self.write_down_proj(activation)
-            return x + self.write_down_proj(F.silu(self.write_gate_proj(x)) * self.write_up_proj(x))
-        z = torch.cat([write(part) for part in u.split(4096)], 0)
-        key, value = F.linear(z, self._inference_kv).chunk(2, -1) if packed else (self.k_proj(z), self.v_proj(z))
+        if self.writer_mode == 'identity':
+            z = u
+        else:
+            def write(x):
+                if packed:
+                    triton_qwen35_silu_mul = _cuda_module('inference_kernels').triton_qwen35_silu_mul
+                    activation = F.linear(x, self._inference_writer_gate_up)
+                    if x.is_cuda and x.dtype == torch.bfloat16:
+                        activation = triton_qwen35_silu_mul(activation, self.write_up_proj.out_features)
+                    else:
+                        gate, up = activation.chunk(2, -1)
+                        activation = F.silu(gate) * up
+                    return x + self.write_down_proj(activation)
+                return x + self.write_down_proj(F.silu(self.write_gate_proj(x)) * self.write_up_proj(x))
+            z = torch.cat([write(part) for part in u.split(4096)], 0)
+        key, value = F.linear(z, self._inference_kv).chunk(2, -1) if hasattr(self, '_inference_kv') else (self.k_proj(z), self.v_proj(z))
         key = self.k_norm(key.unflatten(-1, (self.groups, self.dim)))
         value = value.unflatten(-1, (self.groups, self.dim)).contiguous()
         cos, sin = (x[:, None] for x in position_embeddings)
         return (_memory_rope(key, cos, sin), value)
 
-    def _query_scores(self, u, position_embeddings):
-        query = self.q_norm(self.q_proj(u).unflatten(-1, (self.heads, self.dim)))
-        gate = self.read_scale.tanh() * 2 * torch.sigmoid((query * self.read_gate_weight).sum(-1) / math.sqrt(self.dim) + self.read_gate_bias)
+    def _score_from_u(self, scorer_in):
+        features = F.silu(self.admission_down(scorer_in))
+        with torch.autocast(device_type=scorer_in.device.type, enabled=False):
+            return F.linear(features.float(), self.admission_up.weight.float())
+
+    def _query_scores(self, u, position_embeddings, valid=None, chunk=None):
+        q_unrot = self.q_norm(self.q_proj(u).unflatten(-1, (self.heads, self.dim)))
+        self._last_q_unrot = q_unrot if self.two_hop_enabled else None
+        gate = self.read_scale.tanh() * 2 * torch.sigmoid((q_unrot * self.read_gate_weight).sum(-1) / math.sqrt(self.dim) + self.read_gate_bias)
         cos, sin = (x[:, :, None] for x in position_embeddings)
-        query = _memory_rope(query, cos, sin)
-        features = F.silu(self.admission_down(u.detach()))
-        with torch.autocast(device_type=u.device.type, enabled=False):
-            scores = F.linear(features.float(), self.admission_up.weight.float())
+        query = _memory_rope(q_unrot, cos, sin)
+        scorer_in = u.detach() if self.detach_scorer_input else u
+        if self.admission_timing == 'block_end' and self.training and torch.is_grad_enabled():
+            # Use logical token order, exactly as the commit path does. Incomplete
+            # blocks remain pending and do not receive a completed block summary.
+            chunk = self.max_chunk if chunk is None else chunk
+            mask = torch.ones_like(u[..., 0], dtype=torch.bool) if valid is None else valid
+            logical = (mask.long().cumsum(dim=1) - 1).clamp_min(0)
+            block_ids = logical // chunk
+            num_blocks = (u.shape[1] + chunk - 1) // chunk
+            sums = u.new_zeros(u.shape[0], num_blocks, u.shape[-1])
+            indices = block_ids[..., None].expand_as(u)
+            sums.scatter_add_(1, indices, scorer_in.masked_fill(~mask[..., None], 0))
+            complete = mask & ((block_ids + 1) * chunk <= mask.sum(dim=1, keepdim=True))
+            scorer_in = scorer_in + (sums / chunk).gather(1, indices) * complete[..., None]
+        raw_scores = self._score_from_u(scorer_in)
+        if self.training or self._capture_admission_scores:
+            self._last_raw_scores = raw_scores
+            self._last_hidden_u = u
+        if self.admission_policy == 'learned':
+            scores = raw_scores
+        elif self.admission_policy == 'recency':
+            pos = torch.arange(u.shape[1], device=u.device, dtype=torch.float32)[None, :, None]
+            scores = pos.expand(u.shape[0], u.shape[1], self.groups).contiguous()
+        elif self.admission_policy == 'random':
+            s_mod = float(self.random_admission_seed % 9973)
+            phase = u.detach().float().mean(dim=-1, keepdim=True) * (12345.6789 + s_mod) + (self.random_admission_seed % 1009) * 0.713
+            grp = torch.arange(self.groups, device=u.device, dtype=torch.float32)[None, None, :]
+            scores = torch.sin(phase + grp * 78.233).expand(u.shape[0], u.shape[1], self.groups).contiguous()
+        elif self.admission_policy == 'heuristic_norm':
+            scores = u.detach().float().norm(dim=-1, keepdim=True).expand(u.shape[0], u.shape[1], self.groups).contiguous()
+        else:
+            raise ValueError(f'Unknown admission_policy: {self.admission_policy}')
         return (query, scores, gate)
 
-    def _sequence(self, u, query, scores, position_embeddings, valid, chunk, state=None):
+    def _compute_hop2_query(self, r1, position_embeddings):
+        q_unrot = self._last_q_unrot
+        delta_q = self.two_hop_up(self.two_hop_down(r1.flatten(-2))).unflatten(-1, (self.heads, self.dim))
+        eta = self.two_hop_eta.view(*([1] * (q_unrot.ndim - 2)), self.heads, 1).to(dtype=q_unrot.dtype)
+        q2_unrot = self.q2_norm(q_unrot + eta * delta_q)
+        cos, sin = (x[:, :, None] for x in position_embeddings)
+        query2 = _memory_rope(q2_unrot, cos, sin)
+        gamma = self.two_hop_gamma.view(*([1] * (r1.ndim - 2)), self.heads, 1).to(dtype=r1.dtype)
+        return (query2, gamma)
+
+    def _sequence(self, u, query, scores, position_embeddings, valid, chunk, state=None, gate=None):
         batch, length, heads, dim = query.shape
+        if self.feedback_enabled or (self.admission_timing == 'block_end' and not (self.training and torch.is_grad_enabled())):
+            work_state = state if state is not None else IndependentMemoryState.empty(batch, self.groups, self.capacity, self.max_chunk, self.dim, query.device, query.dtype)
+            full_q_unrot = self._last_q_unrot
+            step_outs = []
+            for t in range(length):
+                u_t = u[:, t : t + 1]
+                q_t = query[:, t : t + 1]
+                s_t = scores[:, t : t + 1]
+                val_t = torch.ones((batch, 1), device=query.device, dtype=torch.bool) if valid is None else valid[:, t : t + 1]
+                pos_t = tuple((x[:, t : t + 1] for x in position_embeddings))
+                angles_t = tuple((x.expand(batch, -1, -1).reshape(-1, x.shape[-1]) for x in pos_t))
+                k_t, v_t = self._write_kv(u_t.reshape(-1, self.hidden_size), angles_t)
+                k_t, v_t = (x.reshape(batch, 1, self.groups, self.dim) for x in (k_t, v_t))
+                if full_q_unrot is not None:
+                    self._last_q_unrot = full_q_unrot[:, t : t + 1]
+                step_outs.append(
+                    self._decode(
+                        q_t,
+                        k_t,
+                        v_t,
+                        s_t,
+                        val_t,
+                        chunk,
+                        work_state,
+                        position_embeddings=pos_t,
+                        gate=None if gate is None else gate[:, t : t + 1],
+                        u_step=u_t,
+                    )
+                )
+            self._last_q_unrot = full_q_unrot
+            return torch.cat(step_outs, dim=1)
         b = torch.arange(batch, device=query.device)[:, None]
         if valid is None:
             order = None
@@ -202,16 +464,29 @@ class IndependentGQAMemory(nn.Module):
             q = torch.cat((q.new_zeros(batch, chunk, heads, dim), q), 1)[b, select]
             s = torch.cat((state.pending_scores.transpose(1, 2)[:, :chunk], s), 1)[b, select]
             shift = self.capacity
-        s = s.masked_fill(~valid_extent[..., None], -math.inf)
+        raw_s = s.clone()
         positions = (old_total - old_count)[:, None] + at
+        if self.admission_policy == 'recency':
+            s = positions.to(dtype=torch.float32)[..., None].expand(batch, extent, self.groups)
+        elif self.age_decay_lambda > 0.0:
+            s = s + float(self.age_decay_lambda) * positions.to(dtype=torch.float32)[..., None]
+        spec = self._intervention_spec
+        if spec is not None and spec.force_retain_positions:
+            force_mask = torch.zeros_like(positions, dtype=torch.bool)
+            for fpos in spec.force_retain_positions:
+                force_mask |= (positions == int(fpos))
+            s = torch.where(force_mask[..., None], torch.full_like(s, 1e6), s)
+            raw_s = torch.where(force_mask[..., None], torch.full_like(raw_s, 1e6), raw_s)
+        s = s.masked_fill(~valid_extent[..., None], -math.inf)
+        raw_s = raw_s.masked_fill(~valid_extent[..., None], -math.inf)
         refs = (at + shift).masked_fill(~valid_extent, -1)
         blocks = extent // chunk
         metadata = [x[:, :, None].expand(-1, -1, self.groups) if x.ndim == 2 else x for x in (s, positions, refs)]
         metadata = [x.reshape(batch, blocks, chunk, self.groups).transpose(2, 3) for x in metadata]
-        prefix = exclusive_prefix_topk(*metadata, self.capacity)
+        prefix = exclusive_prefix_topk(*metadata, self.capacity, self.quota_recent_slots)
         if state is not None:
             initial = (state.scores, state.positions, torch.arange(self.capacity, device=q.device)[None, None].expand(batch, self.groups, -1).masked_fill(state.positions < 0, -1))
-            prefix = merge_topk(prefix, tuple((x[:, None].expand(-1, blocks + 1, -1, -1) for x in initial)), self.capacity)
+            prefix = merge_topk(prefix, tuple((x[:, None].expand(-1, blocks + 1, -1, -1) for x in initial)), self.capacity, self.quota_recent_slots)
         boundary = torch.arange(1, blocks + 1, device=q.device)[None, :, None, None] * chunk
         entrant = prefix[2][:, 1:] - shift
         used_boundary = boundary < (old_count + counts)[:, None, None, None]
@@ -230,6 +505,25 @@ class IndependentGQAMemory(nn.Module):
             original = order[selected_batch, original]
         angles = tuple((x.expand(batch, -1, -1)[selected_batch, original] for x in position_embeddings))
         k, v = self._write_kv(u[selected_batch, original], angles)
+        if spec is not None and len(selected_batch) > 0:
+            global_sel_pos = positions[selected_batch, selected_position]
+            if spec.mask_source_positions:
+                mask_sel = torch.zeros(len(selected_batch), dtype=torch.bool, device=k.device)
+                for mpos in spec.mask_source_positions:
+                    mask_sel |= (global_sel_pos == int(mpos))
+                if mask_sel.any():
+                    k = k.clone()
+                    v = v.clone()
+                    k[mask_sel] = 0
+                    v[mask_sel] = 0
+            if spec.inject_records:
+                k = k.clone()
+                v = v.clone()
+                for ipos, (inj_k, inj_v) in spec.inject_records.items():
+                    hit = global_sel_pos == int(ipos)
+                    if hit.any():
+                        k[hit] = inj_k.to(device=k.device, dtype=k.dtype)
+                        v[hit] = inj_v.to(device=v.device, dtype=v.dtype)
         references = torch.full((batch, shift + extent), -1, device=q.device, dtype=torch.long)
         source_k, source_v = (k[None], v[None])
         offset = 0
@@ -246,93 +540,392 @@ class IndependentGQAMemory(nn.Module):
         source_k, source_v = (F.pad(x, (0, 0, 0, 0, 0, 1)) for x in (source_k, source_v))
         read_refs = references[b[:, :, None, None], prefix[2][:, :-1].clamp_min(0)]
         read_refs = read_refs.masked_fill(prefix[2][:, :-1] < 0, -1)
-        read = (_cuda_module('independent_memory').indexed_gqa if self.backend == 'cuda' else indexed_gqa_torch)(q.reshape(batch, blocks, chunk, heads, dim), source_k, source_v, read_refs).flatten(1, 2)
+        excluded = None if spec is None else spec.exclude_read_records.get(self.layer_idx)
+        if excluded is not None:
+            position, group = excluded
+            read_refs[:, :, group].masked_fill_(prefix[1][:, :-1, group] == position, -1)
+        null_bias = getattr(self, 'null_bias', None) if self.null_logit_mode == 'capacity_aware' else None
+        use_cuda_kernel = (self.backend == 'cuda' and q.is_cuda and not (self.training and torch.is_grad_enabled()))
+        if use_cuda_kernel:
+            read = _cuda_module('independent_memory').indexed_gqa(q.reshape(batch, blocks, chunk, heads, dim), source_k, source_v, read_refs, null_bias=null_bias).flatten(1, 2)
+        else:
+            read = indexed_gqa_torch(q.reshape(batch, blocks, chunk, heads, dim), source_k, source_v, read_refs, null_bias=null_bias).flatten(1, 2)
         if state is None:
             output = read[:, :length]
         else:
             output = read[b, (old_count[:, None] + torch.arange(length, device=q.device)[None]).clamp_max(extent - 1)]
         if order is not None:
             output = output[b, order.argsort(1)] * valid[..., None, None]
+        if self.two_hop_enabled:
+            query2, gamma2 = self._compute_hop2_query(output, position_embeddings)
+            q2 = query2 if order is None else query2[b, order]
+            if state is None:
+                q2 = F.pad(q2, (0, 0, 0, 0, 0, extent - length))
+            else:
+                q2 = torch.cat((q2.new_zeros(batch, chunk, heads, dim), q2), 1)[b, select]
+            if use_cuda_kernel:
+                read2 = _cuda_module('independent_memory').indexed_gqa(q2.reshape(batch, blocks, chunk, heads, dim), source_k, source_v, read_refs, null_bias=null_bias).flatten(1, 2)
+            else:
+                read2 = indexed_gqa_torch(q2.reshape(batch, blocks, chunk, heads, dim), source_k, source_v, read_refs, null_bias=null_bias).flatten(1, 2)
+            out2 = read2[:, :length] if state is None else read2[b, (old_count[:, None] + torch.arange(length, device=q.device)[None]).clamp_max(extent - 1)]
+            if order is not None:
+                out2 = out2[b, order.argsort(1)] * valid[..., None, None]
+            output = output + gamma2 * out2
+        rec = self._diagnostics_recorder
+        if rec is not None:
+            layer_id = 0 if self.layer_idx is None else int(self.layer_idx)
+            rec.record_pending_positions(layer_id, positions, valid_extent)
+            num_commits = int(((old_count + counts) // chunk).max().item()) if state is not None else max(0, blocks - 1)
+            for blk_i in range(1, num_commits + 1):
+                cand_pos = positions[:, (blk_i - 1) * chunk : blk_i * chunk]
+                rec.record_commit_boundary(
+                    layer_id,
+                    block_index=blk_i,
+                    current_step=int(((old_total - old_count) + blk_i * chunk).max().item()),
+                    committed_scores=prefix[0][:, blk_i],
+                    committed_positions=prefix[1][:, blk_i],
+                    candidate_positions=cand_pos,
+                    chunk_size=chunk,
+                )
+            with torch.no_grad():
+                last_pos = (old_count + counts - 1).clamp_min(0).clamp_max(extent - 1)
+                last_blk = last_pos // chunk
+                last_off = last_pos % chunk
+                b_idx = torch.arange(batch, device=q.device)
+                g_idx = torch.arange(self.groups, device=q.device)[None, :, None]
+                q_step = q.reshape(batch, blocks, chunk, heads, dim)[b_idx, last_blk, last_off]
+                refs_step = read_refs[b_idx, last_blk]
+                pos_step = prefix[1][b_idx, last_blk].masked_fill(refs_step < 0, -1)
+                k_step = source_k.detach()[b_idx[:, None, None], refs_step.clamp_min(0), g_idx]
+                heads_per_group = heads // self.groups
+
+                def _step_weights(q_in):
+                    q_f = q_in.reshape(batch, self.groups, heads_per_group, dim).float()
+                    logits_step = (q_f @ k_step.float().transpose(-1, -2)) / math.sqrt(dim)
+                    logits_step = logits_step.masked_fill(~(pos_step[:, :, None] >= 0), -math.inf)
+                    if null_bias is not None:
+                        n_val = (pos_step >= 0).sum(dim=-1, keepdim=True).float()[:, :, None]
+                        b_h = null_bias.float().view(1, self.groups, heads_per_group, 1)
+                        nl = torch.where(n_val > 0, torch.log(n_val.clamp_min(1.0)) + b_h, torch.zeros_like(b_h)).expand(batch, self.groups, heads_per_group, 1)
+                        return torch.cat((logits_step, nl), dim=-1).softmax(-1)
+                    return F.pad(logits_step, (0, 1), value=0.0).softmax(-1)
+
+                fw = _step_weights(q_step)
+                if self.two_hop_enabled:
+                    q2_step = q2.reshape(batch, blocks, chunk, heads, dim)[b_idx, last_blk, last_off]
+                    fw2 = _step_weights(q2_step)
+                    g_abs = gamma2.detach().float().abs().reshape(1, self.groups, heads_per_group, 1)
+                    fw = (fw + g_abs * fw2) / (1.0 + g_abs)
+                self._last_decode_slot_weights = fw[..., :-1].detach()
+                self._last_decode_null_weight = fw[..., -1].detach()
+                self._last_decode_read_positions = pos_step.detach().clone()
         if state is not None:
-            score, position, reference = [x[torch.arange(batch, device=q.device), full] for x in prefix]
-            g = torch.arange(self.groups, device=q.device)[None, :, None]
-            batch_index = torch.arange(batch, device=q.device)[:, None, None]
-            compact = references[batch_index, reference.clamp_min(0)]
-            state.keys.copy_(source_k[0, compact.clamp_min(0), g].masked_fill((reference < 0)[..., None], 0))
-            state.values.copy_(source_v[0, compact.clamp_min(0), g].masked_fill((reference < 0)[..., None], 0))
-            state.scores.copy_(score)
-            state.positions.copy_(position)
-            pending = full[:, None] * chunk + torch.arange(self.max_chunk, device=q.device)[None]
-            remaining = (old_count + counts) % chunk
-            mask = torch.arange(self.max_chunk, device=q.device)[None] < remaining[:, None]
-            pending = pending.clamp_max(extent - 1)
-            compact = references[b, pending + shift].clamp_min(0)
-            state.pending_keys.copy_(source_k[0, compact].masked_fill(~mask[..., None, None], 0).transpose(1, 2))
-            state.pending_values.copy_(source_v[0, compact].masked_fill(~mask[..., None, None], 0).transpose(1, 2))
-            state.pending_scores.copy_(s[b, pending].masked_fill(~mask[..., None], -math.inf).transpose(1, 2))
-            state.count.copy_(remaining)
-            state.total.add_(counts)
+            with torch.no_grad():
+                score, position, reference = [x[torch.arange(batch, device=q.device), full] for x in prefix]
+                g = torch.arange(self.groups, device=q.device)[None, :, None]
+                batch_index = torch.arange(batch, device=q.device)[:, None, None]
+                compact = references[batch_index, reference.clamp_min(0)]
+                state.keys.copy_(source_k.detach()[0, compact.clamp_min(0), g].masked_fill((reference < 0)[..., None], 0))
+                state.values.copy_(source_v.detach()[0, compact.clamp_min(0), g].masked_fill((reference < 0)[..., None], 0))
+                state.scores.copy_(score.detach())
+                state.positions.copy_(position.detach())
+                if self.feedback_enabled and not hasattr(state, '_feedback_ema'):
+                    state._feedback_ema = torch.zeros_like(state.scores)
+                pending = full[:, None] * chunk + torch.arange(self.max_chunk, device=q.device)[None]
+                remaining = (old_count + counts) % chunk
+                mask = torch.arange(self.max_chunk, device=q.device)[None] < remaining[:, None]
+                pending = pending.clamp_max(extent - 1)
+                compact = references[b, pending + shift].clamp_min(0)
+                state.pending_keys.copy_(source_k.detach()[0, compact].masked_fill(~mask[..., None, None], 0).transpose(1, 2))
+                state.pending_values.copy_(source_v.detach()[0, compact].masked_fill(~mask[..., None, None], 0).transpose(1, 2))
+                state.pending_scores.copy_(raw_s.detach()[b, pending].masked_fill(~mask[..., None], -math.inf).transpose(1, 2))
+                if self.admission_timing == 'block_end':
+                    # A cache returned by a gradient-enabled initial prefill can
+                    # subsequently be continued in inference mode.
+                    phys = (pending - old_count[:, None]).clamp(0, length - 1)
+                    if order is not None:
+                        phys = order[b, phys]
+                    state._pending_u = u.detach()[b, phys].masked_fill(~mask[..., None], 0)
+                state.count.copy_(remaining)
+                state.total.add_(counts)
         return output
 
-    def _decode(self, query, key, value, scores, valid, chunk, state, state_indices=None):
-        if self.backend == 'cuda':
+    def _decode(self, query, key, value, scores, valid, chunk, state, state_indices=None, position_embeddings=None, gate=None, u_step=None):
+        null_bias = getattr(self, 'null_bias', None) if self.null_logit_mode == 'capacity_aware' else None
+        use_cuda_kernel = (
+            self.backend == 'cuda'
+            and query.is_cuda
+            and not (self.training and torch.is_grad_enabled())
+            and self._diagnostics_recorder is None
+            and self._intervention_spec is None
+            and self.quota_recent_slots == 0
+            and not self.feedback_enabled
+            and self.admission_timing != 'block_end'
+            and self.admission_policy == 'learned'
+            and self.age_decay_lambda == 0.0
+        )
+        if use_cuda_kernel:
             kernels = _cuda_module('independent_memory')
-            read = kernels.committed_gqa(query, state, state_indices)
+            read = kernels.committed_gqa(query, state, state_indices, null_bias=null_bias)
+            if self.two_hop_enabled and position_embeddings is not None:
+                query2, gamma2 = self._compute_hop2_query(read, position_embeddings)
+                read2 = kernels.committed_gqa(query2, state, state_indices, null_bias=null_bias)
+                read = read + gamma2 * read2
             kernels.commit_decode(key, value, scores, valid[:, 0].contiguous(), chunk, state, state_indices)
             return read * valid[..., None, None]
+
+        pool_state = None
+        idx_tensor = None
+        if state_indices is not None:
+            pool_state = state
+            idx_tensor = state_indices.to(device=state.keys.device, dtype=torch.long)
+            valid = valid & (idx_tensor[:, None] >= 0)
+            state = pool_state.select(idx_tensor.clamp_min(0))
+
+        spec = self._intervention_spec
+        if spec is not None:
+            cur_pos = state.total
+            if spec.force_retain_positions:
+                fmask = torch.zeros_like(cur_pos, dtype=torch.bool)
+                for fpos in spec.force_retain_positions:
+                    fmask |= (cur_pos == int(fpos))
+                if fmask.any():
+                    scores = torch.where(fmask[:, None, None], torch.full_like(scores, 1e6), scores)
+            if spec.mask_source_positions:
+                mmask = torch.zeros_like(cur_pos, dtype=torch.bool)
+                for mpos in spec.mask_source_positions:
+                    mmask |= (cur_pos == int(mpos))
+                if mmask.any():
+                    key = key.clone()
+                    value = value.clone()
+                    key[mmask] = 0
+                    value[mmask] = 0
+            if spec.inject_records:
+                key = key.clone()
+                value = value.clone()
+                for ipos, (inj_k, inj_v) in spec.inject_records.items():
+                    hit = cur_pos == int(ipos)
+                    if hit.any():
+                        key[hit, 0] = inj_k.to(device=key.device, dtype=key.dtype)
+                        value[hit, 0] = inj_v.to(device=value.device, dtype=value.dtype)
+
         batch = query.shape[0]
+        heads_per_group = self.heads // self.groups
         reference = torch.arange(self.capacity, device=query.device)[None, None].expand(batch, self.groups, -1)
         reference = reference.masked_fill(state.positions < 0, -1)
-        q = query.reshape(batch, self.groups, self.heads // self.groups, self.dim).float()
-        logits = q @ state.keys.float().transpose(-1, -2) / math.sqrt(self.dim)
-        logits = logits.masked_fill(state.positions[:, :, None] < 0, -math.inf)
-        weights = F.pad(logits, (0, 1), value=0.0).softmax(-1)[..., :-1]
-        read = (weights @ state.values.float()).to(query.dtype).reshape_as(query)
+
+        read_positions = state.positions
+        excluded = None if spec is None else spec.exclude_read_records.get(self.layer_idx)
+        if excluded is not None:
+            position, group = excluded
+            read_positions = read_positions.clone()
+            read_positions[:, group].masked_fill_(read_positions[:, group] == position, -1)
+
+        def _read_bank(q_in):
+            q_f = q_in.reshape(batch, self.groups, heads_per_group, self.dim).float()
+            logits = q_f @ state.keys.float().transpose(-1, -2) / math.sqrt(self.dim)
+            valid_slots = read_positions[:, :, None] >= 0
+            logits = logits.masked_fill(~valid_slots, -math.inf)
+            if null_bias is not None:
+                n_valid = (read_positions >= 0).sum(dim=-1, keepdim=True).float()[:, :, None]
+                b_h = null_bias.float().view(1, self.groups, heads_per_group, 1)
+                null_logit = torch.where(n_valid > 0, torch.log(n_valid.clamp_min(1.0)) + b_h, torch.zeros_like(b_h)).expand(batch, self.groups, heads_per_group, 1)
+                full_w = torch.cat((logits, null_logit), dim=-1).softmax(-1)
+            else:
+                full_w = F.pad(logits, (0, 1), value=0.0).softmax(-1)
+            w = full_w[..., :-1]
+            nw = full_w[..., -1]
+            r = (w @ state.values.float()).to(q_in.dtype).reshape_as(q_in)
+            return r, w, nw
+
+        read, weights, null_weight = _read_bank(query)
+        self._last_decode_null_weight = null_weight.detach()
+        self._last_decode_slot_weights = weights.detach()
+        if self.two_hop_enabled and position_embeddings is not None:
+            query2, gamma2 = self._compute_hop2_query(read, position_embeddings)
+            read2, weights2, null_weight2 = _read_bank(query2)
+            read = read + gamma2 * read2
+            g_abs = gamma2.detach().float().abs().reshape(1, self.groups, heads_per_group, 1)
+            denom = 1.0 + g_abs
+            self._last_decode_slot_weights = (weights.detach() + g_abs * weights2.detach()) / denom
+            self._last_decode_null_weight = (null_weight.detach() + g_abs.squeeze(-1) * null_weight2.detach()) / denom.squeeze(-1)
+        self._last_decode_read_positions = read_positions.detach().clone()
+        # During feedback training the next read depends on this write. Keep
+        # KV updates functional so autograd retains the bank each query read.
+        differentiable_bank = self.training and torch.is_grad_enabled()
+        active = valid[:, 0]
         b = torch.arange(batch, device=query.device)[:, None]
         g = torch.arange(self.groups, device=query.device)[None]
-        slot = state.count[:, None]
-        active = valid[:, 0]
-        for target, source in ((state.pending_keys, key[:, 0]), (state.pending_values, value[:, 0])):
-            target[b, g, slot] = torch.where(active[:, None, None], source, target[b, g, slot])
-        state.pending_scores[b, g, slot] = torch.where(active[:, None], scores[:, 0], state.pending_scores[b, g, slot])
-        next_count = state.count + active.long()
-        commit = next_count == chunk
-        pending_index = torch.arange(chunk, device=query.device)[None, None].expand(batch, self.groups, -1)
-        pending_positions = (state.total - state.count)[:, None, None] + pending_index
-        pending_scores = state.pending_scores[:, :, :chunk].masked_fill(pending_index >= next_count[:, None, None], -math.inf)
-        selected = merge_topk((state.scores, state.positions, reference), (pending_scores, pending_positions, (pending_index + self.capacity).masked_fill(pending_index >= next_count[:, None, None], -1)), self.capacity)
-        refs = selected[2].clamp_min(0)
-        for target, pending in ((state.keys, state.pending_keys), (state.values, state.pending_values)):
-            source = torch.cat((target, pending[:, :, :chunk]), 2)
-            chosen = source.gather(2, refs[..., None].expand(-1, -1, -1, self.dim))
-            target.copy_(torch.where(commit[:, None, None, None], chosen, target))
-        state.scores.copy_(torch.where(commit[:, None, None], selected[0], state.scores))
-        state.positions.copy_(torch.where(commit[:, None, None], selected[1], state.positions))
-        state.count.copy_(torch.where(commit, 0, next_count))
-        state.total.add_(active.long())
+        slot = state.count[:, None].clone() if differentiable_bank else state.count[:, None]
+        for name, source in (('pending_keys', key[:, 0]), ('pending_values', value[:, 0])):
+            pending = getattr(state, name)
+            if differentiable_bank:
+                pending = pending.clone()
+                setattr(state, name, pending)
+            pending[b, g, slot] = torch.where(active[:, None, None], source if differentiable_bank else source.detach(), pending[b, g, slot])
+        with torch.no_grad():
+            if self.feedback_enabled:
+                if not hasattr(state, '_feedback_ema') or state._feedback_ema.shape != state.scores.shape:
+                    state._feedback_ema = torch.zeros_like(state.scores)
+                slot_attn = self._last_decode_slot_weights.mean(dim=2)
+                updated_ema = state._feedback_ema * self.feedback_rho + slot_attn * (1.0 - self.feedback_rho)
+                state._feedback_ema.copy_(torch.where(active[:, None, None], updated_ema, state._feedback_ema))
+            if self._diagnostics_recorder is not None:
+                layer_id = 0 if self.layer_idx is None else int(self.layer_idx)
+                self._diagnostics_recorder.record_pending_positions(layer_id, state.total[:, None], active[:, None])
+            state.pending_scores[b, g, slot] = torch.where(active[:, None], scores.detach()[:, 0], state.pending_scores[b, g, slot])
+            if self.admission_timing == 'block_end' and u_step is not None:
+                if not hasattr(state, '_pending_u') or state._pending_u.shape != (batch, self.max_chunk, self.hidden_size):
+                    state._pending_u = torch.zeros((batch, self.max_chunk, self.hidden_size), dtype=u_step.dtype, device=u_step.device)
+                state._pending_u[b[:, 0], state.count] = torch.where(active[:, None], u_step.detach()[:, 0], state._pending_u[b[:, 0], state.count])
+            next_count = state.count + active.long()
+            commit = next_count == chunk
+            pending_index = torch.arange(chunk, device=query.device)[None, None].expand(batch, self.groups, -1)
+            pending_positions = (state.total - state.count)[:, None, None] + pending_index
+            raw_pending_scores = state.pending_scores[:, :, :chunk]
+            if self.admission_policy == 'learned' and self.admission_timing == 'block_end' and hasattr(state, '_pending_u') and commit.any():
+                u_blk = state._pending_u[:, :chunk]
+                u_mean = u_blk.mean(dim=1, keepdim=True)
+                ctx_scores = self._score_from_u(u_blk + u_mean).transpose(1, 2)
+                raw_pending_scores = torch.where(commit[:, None, None], ctx_scores, raw_pending_scores)
+            if self.admission_policy == 'recency':
+                eff_pending_scores = pending_positions.to(dtype=torch.float32)
+            elif self.age_decay_lambda > 0.0:
+                eff_pending_scores = raw_pending_scores + float(self.age_decay_lambda) * pending_positions.to(dtype=torch.float32)
+            else:
+                eff_pending_scores = raw_pending_scores
+            if spec is not None and spec.force_retain_positions:
+                fmask_p = torch.zeros_like(pending_positions, dtype=torch.bool)
+                for fpos in spec.force_retain_positions:
+                    fmask_p |= (pending_positions == int(fpos))
+                eff_pending_scores = torch.where(fmask_p, torch.full_like(eff_pending_scores, 1e6), eff_pending_scores)
+            pending_scores = eff_pending_scores.masked_fill(pending_index >= next_count[:, None, None], -math.inf)
+            prior_scores = state.scores
+            if self.feedback_enabled and hasattr(state, '_feedback_ema'):
+                if not hasattr(state, '_feedback_base_scores'):
+                    state._feedback_base_scores = state.scores.clone()
+                end_position = (state.total + active.long())[:, None, None]
+                old_age = (end_position - state.positions).clamp_min(0) / chunk
+                new_age = (end_position - pending_positions).clamp_min(0) / chunk
+                prior_scores = torch.where(
+                    state.positions >= 0,
+                    state._feedback_base_scores + self.feedback_alpha * state._feedback_ema - self.feedback_beta * old_age,
+                    state._feedback_base_scores,
+                )
+                base_candidates = torch.cat((state._feedback_base_scores, pending_scores), dim=2)
+                pending_scores = pending_scores - self.feedback_beta * new_age
+            selected = merge_topk(
+                (prior_scores, state.positions, reference),
+                (pending_scores, pending_positions, (pending_index + self.capacity).masked_fill(pending_index >= next_count[:, None, None], -1)),
+                self.capacity,
+                self.quota_recent_slots,
+            )
+            refs = selected[2].clamp_min(0)
+            with torch.set_grad_enabled(differentiable_bank):
+                for name, pending in (('keys', state.pending_keys), ('values', state.pending_values)):
+                    current = getattr(state, name)
+                    source = torch.cat((current, pending[:, :, :chunk]), 2)
+                    chosen = source.gather(2, refs[..., None].expand(-1, -1, -1, self.dim))
+                    updated = torch.where(commit[:, None, None, None], chosen, current)
+                    if differentiable_bank:
+                        setattr(state, name, updated)
+                    else:
+                        current.copy_(updated)
+            if self.feedback_enabled and hasattr(state, '_feedback_ema'):
+                chosen_base = base_candidates.gather(2, refs).masked_fill(selected[2] < 0, -math.inf)
+                state._feedback_base_scores.copy_(torch.where(commit[:, None, None], chosen_base, state._feedback_base_scores))
+                ema_source = torch.cat((state._feedback_ema, torch.zeros_like(pending_scores)), 2)
+                chosen_ema = ema_source.gather(2, refs).masked_fill(selected[2] < 0, 0.0)
+                state._feedback_ema.copy_(torch.where(commit[:, None, None], chosen_ema, state._feedback_ema))
+            state.scores.copy_(torch.where(commit[:, None, None], selected[0], state.scores))
+            state.positions.copy_(torch.where(commit[:, None, None], selected[1], state.positions))
+            state.count.copy_(torch.where(commit, 0, next_count))
+            state.total.add_(active.long())
+            if self._diagnostics_recorder is not None and commit.any():
+                layer_id = 0 if self.layer_idx is None else int(self.layer_idx)
+                self._diagnostics_recorder.record_commit_boundary(
+                    layer_id,
+                    block_index=int((state.total.max().item()) // chunk),
+                    current_step=int(state.total.max().item()),
+                    committed_scores=state.scores,
+                    committed_positions=state.positions,
+                    candidate_positions=pending_positions,
+                    chunk_size=chunk,
+                )
+            if pool_state is not None and idx_tensor is not None:
+                valid_rows = (idx_tensor >= 0).nonzero(as_tuple=False).flatten()
+                if valid_rows.numel() > 0:
+                    pool_state.scatter_(state, idx_tensor[valid_rows], valid_rows)
         return read * valid[..., None, None]
 
     def forward(self, hidden, position_embeddings, *, window=None, attention_mask=None, cache_layer=None, state_indices=None):
         chunk = min(self.max_chunk, self.window if window is None else window)
         valid = None if attention_mask is None else attention_mask[:, -hidden.shape[1]:].bool()
+        if self.training or self._capture_admission_scores:
+            self._last_valid_mask = valid
         u = self.input_norm(hidden)
-        query, scores, gate = self._query_scores(u, position_embeddings)
-        if cache_layer is not None:
-            if cache_layer.memory_state is None:
-                cache_layer.memory_state = IndependentMemoryState.empty(hidden.shape[0], self.groups, self.capacity, self.max_chunk, self.dim, hidden.device, hidden.dtype)
-            with torch.no_grad():
-                if hidden.shape[1] == 1:
-                    angles = tuple((x.expand(hidden.shape[0], -1, -1).reshape(-1, x.shape[-1]) for x in position_embeddings))
-                    key, value = self._write_kv(u.reshape(-1, self.hidden_size), angles)
-                    key, value = (x.reshape(hidden.shape[0], 1, self.groups, self.dim) for x in (key, value))
-                    if valid is None:
-                        valid = torch.ones(hidden.shape[:2], device=hidden.device, dtype=torch.bool)
-                    output = self._decode(query, key, value, scores, valid, chunk, cache_layer.memory_state, state_indices)
-                else:
-                    output = self._sequence(u, query, scores, position_embeddings, valid, chunk, cache_layer.memory_state)
+        if self.admission_timing == 'block_end' and self.training and torch.is_grad_enabled():
+            query, scores, gate = self._query_scores(u, position_embeddings, valid, chunk)
         else:
-            output = self._sequence(u, query, scores, position_embeddings, valid, chunk)
-        output = self.o_proj((output * gate[..., None]).flatten(-2))
+            query, scores, gate = self._query_scores(u, position_embeddings)
+        self._last_decode_null_weight = None
+        self._last_decode_slot_weights = None
+        self._last_decode_read_positions = None
+        try:
+            if cache_layer is not None:
+                if cache_layer.memory_state is None:
+                    cache_layer.memory_state = IndependentMemoryState.empty(hidden.shape[0], self.groups, self.capacity, self.max_chunk, self.dim, hidden.device, hidden.dtype)
+                with torch.set_grad_enabled(self.training and torch.is_grad_enabled()):
+                    if hidden.shape[1] == 1:
+                        angles = tuple((x.expand(hidden.shape[0], -1, -1).reshape(-1, x.shape[-1]) for x in position_embeddings))
+                        key, value = self._write_kv(u.reshape(-1, self.hidden_size), angles)
+                        key, value = (x.reshape(hidden.shape[0], 1, self.groups, self.dim) for x in (key, value))
+                        if valid is None:
+                            valid = torch.ones(hidden.shape[:2], device=hidden.device, dtype=torch.bool)
+                        pre_gate = self._decode(query, key, value, scores, valid, chunk, cache_layer.memory_state, state_indices, position_embeddings=position_embeddings, gate=gate, u_step=u)
+                    else:
+                        pre_gate = self._sequence(u, query, scores, position_embeddings, valid, chunk, cache_layer.memory_state, gate=gate)
+            else:
+                pre_gate = self._sequence(u, query, scores, position_embeddings, valid, chunk, gate=gate)
+        finally:
+            self._last_q_unrot = None
+        output = self.o_proj((pre_gate * gate[..., None]).flatten(-2))
+        spec = self._intervention_spec
+        if spec is not None:
+            layer_id = -1 if self.layer_idx is None else int(self.layer_idx)
+            if layer_id in spec.override_rma_output:
+                output = spec.override_rma_output[layer_id].to(device=output.device, dtype=output.dtype)
+            elif layer_id in spec.ablate_layers:
+                output = torch.zeros_like(output)
+        if self._diagnostics_recorder is not None:
+            layer_id = 0 if self.layer_idx is None else int(self.layer_idx)
+            mem_state = None if cache_layer is None else cache_layer.memory_state
+            if self._last_decode_null_weight is not None and self._last_decode_slot_weights is not None:
+                null_w = self._last_decode_null_weight
+                max_w = self._last_decode_slot_weights.amax(dim=-1)
+                slot_w = self._last_decode_slot_weights
+            else:
+                has_valid = (mem_state is not None) and (mem_state.positions >= 0).any()
+                null_w = torch.tensor(0.25 if has_valid else 1.0, device=output.device)
+                max_w = torch.tensor(0.75 if has_valid else 0.0, device=output.device)
+                slot_w = None
+            read_pos = self._last_decode_read_positions if self._last_decode_read_positions is not None else (None if mem_state is None else mem_state.positions)
+            if valid is None:
+                last = torch.full((hidden.shape[0],), hidden.shape[1] - 1, device=hidden.device)
+            else:
+                indices = torch.arange(hidden.shape[1], device=hidden.device)
+                last = torch.where(valid, indices, -1).amax(dim=1).clamp_min(0)
+            rows = torch.arange(hidden.shape[0], device=hidden.device)
+            self._diagnostics_recorder.record_read_step(
+                layer_id,
+                null_attention_weight=null_w,
+                max_slot_weight=max_w,
+                pre_gate_output=pre_gate[rows, last].flatten(-2),
+                post_gate_output=output[rows, last],
+                gate_values=gate[rows, last],
+                committed_positions=read_pos,
+                slot_weights=slot_w,
+            )
         return output
 
 from typing import Any
@@ -704,7 +1297,8 @@ class FixedMemoryHybridDynamicCache(Cache):
         layers = []
         for index, layer_type in enumerate(text_config.layer_types):
             if index in swa_layers:
-                layers.append(FixedMemorySlidingWindowLayer(window))
+                layer_window = text_config.get_layer_memory_spec(index).window if hasattr(text_config, 'get_layer_memory_spec') else window
+                layers.append(FixedMemorySlidingWindowLayer(int(layer_window)))
             elif layer_type == 'linear_attention':
                 prefill_dtype = torch.bfloat16 if getattr(text_config, 'gdn_recurrent_state_storage', 'fp32') in {'bf16_non_anchor', 'fp16_non_anchor'} else None
                 layers.append(FixedMemoryLinearAttentionLayer(recurrent_prefill_dtype=prefill_dtype))
@@ -824,7 +1418,10 @@ class Qwen3_5FixedWindowAttention(Qwen3_5Attention):
 
     def __init__(self, config: Any, layer_idx: int):
         super().__init__(config, layer_idx)
-        self.swa_window = int(getattr(config, 'fixed_memory_swa_window', DEFAULT_FIXED_MEMORY_WINDOW))
+        if hasattr(config, 'get_layer_memory_spec'):
+            self.swa_window = int(config.get_layer_memory_spec(layer_idx).window)
+        else:
+            self.swa_window = int(getattr(config, 'fixed_memory_swa_window', DEFAULT_FIXED_MEMORY_WINDOW))
 
     @classmethod
     def from_attention(cls, source: Qwen3_5Attention) -> 'Qwen3_5FixedWindowAttention':
@@ -988,6 +1585,9 @@ class Qwen3_5FixedMemoryForCausalLM(Qwen3_5ForCausalLM):
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
+        for layer in self.model.layers:
+            if hasattr(layer.mlp, 'sidecar_down') and layer.mlp.sidecar_down is not None:
+                nn.init.zeros_(layer.mlp.sidecar_down.weight)
 
     def bind_runtime_kernels(self) -> dict[str, Any]:
         return bind_native_qwen_gdn_kernels(self)
@@ -996,6 +1596,8 @@ class Qwen3_5FixedMemoryForCausalLM(Qwen3_5ForCausalLM):
         values = input_ids if input_ids is not None else inputs_embeds
         length = values.shape[1]
         chunk = self.config.prefill_chunk_size
+        if self.training and torch.is_grad_enabled() and use_cache and (length > chunk or past_key_values is not None):
+            raise ValueError('Chunked or continuation cached forward with use_cache=True is not supported when training with gradients enabled; pass use_cache=False.')
         if self.config.backend == "torch" and use_cache and length > chunk and isinstance(logits_to_keep, int):
             return_dict = kwargs.pop('return_dict', self.config.use_return_dict)
             cache = past_key_values if past_key_values is not None else self.cache_class(self.config)
@@ -1029,21 +1631,75 @@ class Qwen3_5FixedMemoryForCausalLM(Qwen3_5ForCausalLM):
     def _supports_default_dynamic_cache(cls) -> bool:
         return False
 
+class ParameterMatchedSidecarMLP(nn.Module):
+    """Parallel parameter-matched SwiGLU sidecar with zero persistent KV state."""
+
+    def __init__(self, base_mlp: nn.Module, config: EdgeRockConfig, target_extra_params: int):
+        super().__init__()
+        self.base_mlp = base_mlp
+        hidden = int(config.hidden_size)
+        if target_extra_params < hidden:
+            raise ValueError(f"target_extra_params ({target_extra_params}) must be >= hidden_size ({hidden})")
+        self.sidecar_norm = Qwen3_5RMSNorm(hidden, eps=config.rms_norm_eps)
+        remaining = target_extra_params - hidden
+        inter = remaining // (3 * hidden)
+        self.inter = inter
+        if inter > 0:
+            self.sidecar_gate = nn.Linear(hidden, inter, bias=False)
+            self.sidecar_up = nn.Linear(hidden, inter, bias=False)
+            self.sidecar_down = nn.Linear(inter, hidden, bias=False)
+            nn.init.normal_(self.sidecar_gate.weight, std=config.initializer_range)
+            nn.init.normal_(self.sidecar_up.weight, std=config.initializer_range)
+            nn.init.zeros_(self.sidecar_down.weight)
+        else:
+            self.sidecar_gate = None
+            self.sidecar_up = None
+            self.sidecar_down = None
+        leftover = remaining - 3 * hidden * inter
+        if leftover > 0:
+            self.residual_pad = nn.Parameter(torch.zeros(leftover))
+        else:
+            self.register_parameter("residual_pad", None)
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        out = self.base_mlp(hidden_states)
+        if self.inter > 0:
+            normed = self.sidecar_norm(hidden_states)
+            side = self.sidecar_down(F.silu(self.sidecar_gate(normed)) * self.sidecar_up(normed))
+            if self.residual_pad is not None:
+                side = side + self.residual_pad.sum() * 0.0
+            out = out + side
+        return out
+
+
 def _install_fixed_memory_modules(model: nn.Module) -> None:
     config = model.config
     if not is_fixed_memory_revision(config):
         raise ValueError('fixed-memory config revision is missing or unsupported')
     swa_layers = tuple((int(index) for index in config.fixed_memory_swa_layers))
     independent = config.fixed_memory_revision == INDEPENDENT_MEMORY_REVISION
+    settings = config.get_memory_settings() if hasattr(config, 'get_memory_settings') else config.independent_memory
+    default_target = int(settings.get('param_match_target_params', 0) or 0)
+    targets = settings.get('param_match_target_by_layer', {})
     for index in swa_layers:
-        source = model.model.layers[index].self_attn
+        layer = model.model.layers[index]
+        source = layer.self_attn
         if type(source) is Qwen3_5Attention:
-            model.model.layers[index].self_attn = Qwen3_5FixedWindowAttention.from_attention(source)
+            layer.self_attn = Qwen3_5FixedWindowAttention.from_attention(source)
         elif not isinstance(source, Qwen3_5FixedWindowAttention):
             raise TypeError(f'layer {index} is not an original Qwen attention layer')
-        if independent:
-            layer = model.model.layers[index]
-            layer.memory = IndependentGQAMemory(config).to(device=source.q_proj.weight.device, dtype=source.q_proj.weight.dtype)
+        spec = config.get_layer_memory_spec(index) if hasattr(config, 'get_layer_memory_spec') else None
+        enabled = True if spec is None else bool(spec.enabled)
+        if independent and enabled:
+            layer.memory = IndependentGQAMemory(config, layer_idx=index).to(device=source.q_proj.weight.device, dtype=source.q_proj.weight.dtype)
+            layer.memory._swa_attn_ref = weakref.ref(layer.self_attn)
+        elif hasattr(layer, 'memory'):
+            delattr(layer, 'memory')
+        target_params = int(targets.get(str(index), default_target))
+        if target_params > 0 and not hasattr(layer.mlp, 'sidecar_norm'):
+            layer.mlp = ParameterMatchedSidecarMLP(layer.mlp, config, target_params).to(
+                device=source.q_proj.weight.device, dtype=source.q_proj.weight.dtype
+            )
     for index, layer_type in enumerate(config.layer_types):
         if layer_type != 'linear_attention':
             continue

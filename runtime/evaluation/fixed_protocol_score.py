@@ -302,6 +302,21 @@ def pass_estimate(correct: int, samples: int, k: int) -> float:
         return 1.0
     return 1.0 - math.comb(samples - correct, k) / math.comb(samples, k)
 
+def primary_metric(records):
+    if not records:
+        return None
+    source = records[0]['report_source']
+    if source in MACRO_AVERAGE_SUBSET_FIELDS:
+        groups = defaultdict(list)
+        for row in records:
+            if row['benchmark_subgroup']:
+                groups[row['benchmark_subgroup']].append(bool(row['semantic_correct']))
+        return statistics.fmean(statistics.fmean(group) for group in groups.values()) if groups else None
+    if source == 'MMLURedux':
+        records = [row for row in records if row.get('primary_view_eligible') is True]
+    return statistics.fmean(bool(row['semantic_correct']) for row in records) if records else None
+
+
 def summarize(records: list[Mapping[str, Any]]) -> dict[str, Any]:
     source = str(records[0]['report_source'])
     cases: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
@@ -337,16 +352,12 @@ def summarize(records: list[Mapping[str, Any]]) -> dict[str, Any]:
     result = {'attempts': attempts, 'upstream_execution_counts': dict(execution_counts), 'cases': len(cases), 'samples_per_case': sample_counts, 'semantic_mean_pass_at_1': semantic / attempts, 'contract_mean_pass_at_1': contract / attempts, 'semantic_observed_pass_at_k': observed['semantic_correct'], 'contract_observed_pass_at_k': observed['contract_correct'], 'unbiased_pass_at_k': {metric: {str(k): statistics.fmean((pass_estimate(sum((bool(row[metric]) for row in value)), len(value), k) for value in cases.values())) for k in pass_ks} for metric in ('semantic_correct', 'contract_correct')}, 'strict_code_mean_pass_at_1': statistics.fmean(strict_code) if strict_code else None, 'relaxed_code_mean_pass_at_1': statistics.fmean(relaxed) if relaxed else None, 'strict_gsm_accuracy': statistics.fmean(strict_gsm) if strict_gsm else None, 'instruction_level_accuracy': sum((int(record['instruction_pass']) for record in records)) / instruction_total if instruction_total else None, 'all_correct_cases': sum((all((bool(row['semantic_correct']) for row in value)) for value in cases.values())), 'mixed_cases': sum((any((bool(row['semantic_correct']) for row in value)) and (not all((bool(row['semantic_correct']) for row in value))) for value in cases.values())), 'all_wrong_cases': sum((not any((bool(row['semantic_correct']) for row in value)) for value in cases.values())), 'thinking_closed_exactly_once_rate': statistics.fmean((int(record['think_close_count'] == 1) for record in records)), 'thinking_protocol_pass_rate': statistics.fmean((record['think_verdict'] == 'PASS' for record in records)), 'thinking_verdicts': dict(Counter((record['think_verdict'] for record in records))), 'thinking_reasons': dict(Counter((record['think_reason'] for record in records))), 'eos_rate': statistics.fmean((bool(record['finished_by_eos']) for record in records)), 'cap_hit_rate': statistics.fmean((bool(record['cap_hit']) for record in records)), 'answer_visible_rate': statistics.fmean((bool(record['answer_visible']) for record in records)), 'mechanical_repetition_rate': statistics.fmean((bool(record['mechanical_repetition']) for record in records)), 'mean_generated_tokens': statistics.fmean(tokens), 'p50_generated_tokens': percentile(tokens, 50), 'p90_generated_tokens': percentile(tokens, 90), 'p95_generated_tokens': percentile(tokens, 95), 'p99_generated_tokens': percentile(tokens, 99), 'maximum_generated_tokens': max(tokens), 'semantic_correct_per_million_tokens': semantic * 1000000 / sum(tokens) if sum(tokens) else None, 'verdicts': dict(Counter((str(record['verdict']) for record in records))), 'methods': dict(Counter((str(record['method']) for record in records))), 'effective_verifier_modes': dict(Counter((str(record['effective_verifier_mode']) for record in records))), 'routing_resolutions': dict(Counter((str(record['routing_resolution']) for record in records)))}
     result['subgroup_semantic_mean_pass_at_1'] = subgroup_semantic
     result['subgroup_semantic_macro_pass_at_1'] = statistics.fmean(subgroup_semantic.values()) if subgroup_semantic else None
-    if source in MACRO_AVERAGE_SUBSET_FIELDS:
-        result['official_primary_mean_pass_at_1'] = result['subgroup_semantic_macro_pass_at_1']
-    elif source == 'MMLURedux':
-        result['official_primary_mean_pass_at_1'] = statistics.fmean((bool(record['semantic_correct']) for record in primary_records)) if primary_records else None
+    result['official_primary_mean_pass_at_1'] = primary_metric(records)
+    if source == 'MMLURedux':
         result['original_label_accuracy'] = statistics.fmean(original_label) if original_label else None
         result['clean_accuracy'] = statistics.fmean(clean_redux) if clean_redux else None
         result['corrected_choice_accuracy'] = result['official_primary_mean_pass_at_1']
         result['corrected_choice_attempts'] = len(primary_records)
-    else:
-        result['official_primary_mean_pass_at_1'] = result['semantic_mean_pass_at_1']
     return result
 
 def last_balanced_boxed_answer(response_text: str) -> str | None:

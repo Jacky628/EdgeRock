@@ -596,9 +596,8 @@ def initialize_fixed_memory_swa_physical_ring(layer_cache) -> None:
     else:
         index.fill_(keep)
 
-def prepare_fixed_memory_swa_cache_for_physical_ring_(cache, window: int) -> int:
-    keep = int(window) - 1
-    if keep <= 0:
+def prepare_fixed_memory_swa_cache_for_physical_ring_(cache, window: int | None = None) -> int:
+    if window is not None and int(window) - 1 <= 0:
         raise ValueError('physical SWA ring window must exceed one token')
     padded_rows = 0
     for layer_cache in cache.layers:
@@ -606,8 +605,10 @@ def prepare_fixed_memory_swa_cache_for_physical_ring_(cache, window: int) -> int
             continue
         if layer_cache.keys is None or layer_cache.valid is None:
             raise ValueError('physical SWA ring requires initialized cache rows')
-        if int(layer_cache.sliding_window) != int(window):
-            raise ValueError('SWA cache window differs from the model contract')
+        layer_window = int(layer_cache.sliding_window)
+        keep = layer_window - 1
+        if keep <= 0:
+            raise ValueError('physical SWA ring window must exceed one token')
         current = int(layer_cache.keys.shape[-2])
         if current > keep or int(layer_cache.valid.shape[-1]) != current:
             raise ValueError('SWA cache shape is incompatible with the fixed ring')
@@ -819,7 +820,12 @@ def enable_independent_memory_packed_projections(model: torch.nn.Module) -> int:
     count = 0
     for module in model.modules():
         if isinstance(module, IndependentGQAMemory):
-            for name, first, second in (('_inference_writer_gate_up', module.write_gate_proj, module.write_up_proj), ('_inference_kv', module.k_proj, module.v_proj)):
+            if module.writer_mode == 'shared_swa_kv':
+                continue
+            pairs = [('_inference_kv', module.k_proj, module.v_proj)]
+            if module.writer_mode == 'swiglu':
+                pairs.append(('_inference_writer_gate_up', module.write_gate_proj, module.write_up_proj))
+            for name, first, second in pairs:
                 weights = torch.cat((first.weight, second.weight), 0)
                 if hasattr(module, name):
                     getattr(module, name).copy_(weights)

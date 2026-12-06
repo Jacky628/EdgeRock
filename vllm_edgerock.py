@@ -4,12 +4,22 @@ from pathlib import Path
 from types import SimpleNamespace
 import sys
 import torch
-from vllm import ModelRegistry
-from vllm.forward_context import get_forward_context
-from vllm.model_executor.layers.mamba.abstract import MambaBase
-from vllm.model_executor.models.qwen3_5 import Qwen3_5ForCausalLM, Qwen3_5DecoderLayer
-from vllm.model_executor.model_loader.weight_utils import default_weight_loader
-from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
+try:
+    from vllm import ModelRegistry
+    from vllm.forward_context import get_forward_context
+    from vllm.model_executor.layers.mamba.abstract import MambaBase
+    from vllm.model_executor.models.qwen3_5 import Qwen3_5ForCausalLM, Qwen3_5DecoderLayer
+    from vllm.model_executor.model_loader.weight_utils import default_weight_loader
+    from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
+except ImportError:
+    ModelRegistry = None
+    get_forward_context = None
+    MambaBase = object
+    Qwen3_5ForCausalLM = torch.nn.Module
+    Qwen3_5DecoderLayer = torch.nn.Module
+    default_weight_loader = None
+    MambaAttentionBackendEnum = SimpleNamespace(GDN_ATTN="gdn_attn")
+from configuration_edgerock import LayerMemorySpec
 from modeling_edgerock import IndependentGQAMemory, IndependentMemoryState, Qwen3_5TextRotaryEmbedding
 
 
@@ -17,15 +27,58 @@ def register():
     ModelRegistry.register_model('EdgeRockForCausalLM', 'vllm_edgerock:EdgeRockForCausalLM')
 
 
-def memory_shapes(config):
+def validate_serving_layer_specs(config) -> dict[int, LayerMemorySpec]:
+    swa_layers = [int(i) for i in getattr(config, 'fixed_memory_swa_layers', ())]
+    specs: dict[int, LayerMemorySpec] = {}
+    for idx in swa_layers:
+        if hasattr(config, 'get_layer_memory_spec'):
+            specs[idx] = config.get_layer_memory_spec(idx)
+        else:
+            specs[idx] = LayerMemorySpec(
+                window=int(config.fixed_memory_swa_window),
+                capacity=int(config.independent_memory['capacity']),
+                max_commit_chunk=int(config.independent_memory['max_commit_chunk']),
+            )
+    windows = {s.window for s in specs.values()}
+    if len(windows) > 1:
+        raise ValueError(
+            f'Heterogeneous SWA window sizes {sorted(windows)} are not supported by uniform serving page tables; '
+            'keep window uniform and vary per-layer anchor capacity K_l.'
+        )
+    if hasattr(config, 'get_memory_settings'):
+        settings = config.get_memory_settings()
+        if settings.get('writer_mode') == 'shared_swa_kv' and any(spec.enabled for spec in specs.values()):
+            raise ValueError('shared_swa_kv requires native EdgeRock SWA projections; use the native Engine.')
+        if str(settings.get('admission_timing', 'arrival')) == 'block_end':
+            raise ValueError('Serving adapter does not support admission_timing="block_end"; use arrival/write_time.')
+        if bool(settings.get('feedback_enabled', False)):
+            raise ValueError('Serving adapter does not support feedback_enabled=True in CUDA kernel decode.')
+        if int(settings.get('quota_recent_slots', 0) or 0) != 0:
+            raise ValueError('Serving adapter does not support quota_recent_slots > 0 in CUDA kernel decode.')
+        if float(settings.get('age_decay_lambda', 0.0) or 0.0) != 0.0:
+            raise ValueError('Serving adapter does not support age_decay_lambda != 0 in CUDA kernel decode.')
+        if str(settings.get('admission_policy', 'learned')) != 'learned':
+            raise ValueError('Serving adapter currently supports admission_policy="learned" only in CUDA kernel decode.')
+    return specs
+
+
+def memory_shapes(config, layer_idx=None):
     groups, dim = config.num_key_value_heads, config.head_dim
-    capacity, chunk = config.independent_memory['capacity'], config.independent_memory['max_commit_chunk']
+    specs = validate_serving_layer_specs(config)
+    if layer_idx is not None and int(layer_idx) in specs:
+        spec = specs[int(layer_idx)]
+        capacity, chunk = spec.capacity, spec.max_commit_chunk
+    elif specs:
+        capacity = max(s.capacity for s in specs.values())
+        chunk = max(s.max_commit_chunk for s in specs.values())
+    else:
+        capacity, chunk = config.independent_memory['capacity'], config.independent_memory['max_commit_chunk']
     return ((2 * groups * (capacity + chunk) * dim,), (groups * (2 * capacity + chunk) + 4,))
 
 
 class EdgeRockMemory(IndependentGQAMemory, MambaBase):
-    def __init__(self, config, vllm_config, prefix):
-        IndependentGQAMemory.__init__(self, config)
+    def __init__(self, config, vllm_config, prefix, layer_idx=None):
+        IndependentGQAMemory.__init__(self, config, layer_idx=layer_idx)
         self.prefix = prefix
         self.state_shapes = memory_shapes(config)
         self.state_dtype = (vllm_config.model_config.dtype, torch.float32)
@@ -55,9 +108,10 @@ class EdgeRockMemory(IndependentGQAMemory, MambaBase):
             tensors.append(values[:, offset:offset+size].view(batch, groups, width, dim))
             offset += size
         width = groups * capacity
+        p_width = groups * chunk
         scores = meta[:, :width].view(batch, groups, capacity)
         positions = meta[:, width:2*width].view(torch.int32).view(batch, groups, capacity)
-        pending_scores = meta[:, 2*width:-4].view(batch, groups, chunk)
+        pending_scores = meta[:, 2*width:2*width+p_width].view(batch, groups, chunk)
         count = meta[:, -4:-2].view(torch.int64).squeeze(-1)
         total = meta[:, -2:].view(torch.int64).squeeze(-1)
         return IndependentMemoryState(tensors[0], tensors[1], scores, positions, tensors[2], tensors[3], pending_scores, count, total)
@@ -74,13 +128,18 @@ class EdgeRockMemory(IndependentGQAMemory, MambaBase):
         output = torch.empty_like(hidden)
         n = metadata.num_decodes
         if n:
-            state = pool if self.backend == 'cuda' else pool.select(indices[:n])
+            dec_indices = indices[:n]
+            valid_mask = dec_indices >= 0
+            state = pool if self.backend == 'cuda' else pool.select(dec_indices.clamp_min(0))
             local_angles = tuple(x[:, :n].transpose(0, 1) for x in embeddings)
             output[:n] = super().forward(hidden[:n, None], local_angles,
+                attention_mask=None if self.backend == 'cuda' else valid_mask[:, None],
                 cache_layer=SimpleNamespace(memory_state=state),
-                state_indices=indices[:n] if self.backend == 'cuda' else None).squeeze(1)
+                state_indices=dec_indices if self.backend == 'cuda' else None).squeeze(1)
             if self.backend != 'cuda':
-                pool.scatter_(state, indices[:n], torch.arange(n, device=hidden.device))
+                valid_rows = valid_mask.nonzero(as_tuple=False).flatten()
+                if valid_rows.numel() > 0:
+                    pool.scatter_(state, dec_indices[valid_rows], valid_rows)
         starts = metadata.non_spec_query_start_loc.tolist() if metadata.num_prefills else ()
         for i in range(n, len(starts)-1):
             start, stop = starts[i:i+2]
@@ -116,20 +175,22 @@ class EdgeRockForCausalLM(Qwen3_5ForCausalLM):
         if vllm_config.speculative_config or vllm_config.cache_config.enable_prefix_caching:
             raise NotImplementedError('EdgeRock currently requires speculative decoding and prefix caching disabled.')
         config = vllm_config.model_config.hf_text_config
+        specs = validate_serving_layer_specs(config)
+        self._memory_prefix = None
         self._native_decode = [False]
         config.model_type = 'qwen3_5_text'
-        vllm_config.cache_config.sliding_window = config.fixed_memory_swa_window
+        vllm_config.cache_config.sliding_window = next(iter(specs.values())).window if specs else config.fixed_memory_swa_window
         super().__init__(vllm_config=vllm_config, prefix=prefix)
         for index in config.fixed_memory_swa_layers:
-            if self.model.start_layer <= index < self.model.end_layer:
+            if self.model.start_layer <= index < self.model.end_layer and specs.get(int(index), LayerMemorySpec(1024, 1024, 256)).enabled:
                 layer = self.model.layers[index]
                 layer.__class__ = EdgeRockDecoderLayer
-                layer.memory = EdgeRockMemory(config, vllm_config, f'{prefix + "." if prefix else ""}model.layers.{index}.memory')
+                layer.memory = EdgeRockMemory(config, vllm_config, f'{prefix + "." if prefix else ""}model.layers.{index}.memory', layer_idx=index)
                 self._memory_prefix = layer.memory.prefix
 
     def forward(self, *args, **kwargs):
         metadata = get_forward_context().attn_metadata
-        self._native_decode[0] = metadata is not None and metadata[self._memory_prefix].num_prefills == 0
+        self._native_decode[0] = self._memory_prefix is not None and metadata is not None and metadata[self._memory_prefix].num_prefills == 0
         try:
             return super().forward(*args, **kwargs)
         finally:
