@@ -1,0 +1,13 @@
+MBPP|HumanEval|IFBench|DROP|IFEval mean pp 6.42000
+SuperGPQA|MMLU|MMLU-Redux|MMLU-Pro|ARC-E|ARC-C|GPQA-Diamond mean pp 0.01429
+GSM8K|MATH-500|HMMT Feb 2026|HMMT Feb 2025|AIME 2024|AIME 2026|AIME 2025|HMMT Nov 2025 mean pp -3.00000
+BBH|MuSR|BBEH|LiveCodeBench v6 mean pp -6.27500
+WinoGrande|C-Eval|LogiQA2|CMMLU|HellaSwag mean pp -10.98000
+8 gains, 21 drops. Model means: 77.17931 79.65517
+B 1 median output / median decode / decode of median-output run 205.03962146174692 207.41147597644775 207.41147597644775
+B 512 median output / median decode / decode of median-output run 8026.0252972033795 12216.627479622097 12218.437867399261
+acceptance_rate 0.3404255319148936
+proposal_acceptance_rate 0.15920398009950248
+Generation ms/token 95.66549561692007 37.78825330217837
+Decode ms/token 87.81272592023015 37.402174973899804
+PASS: archived arithmetic only. No matched-latency or model-quality inference.

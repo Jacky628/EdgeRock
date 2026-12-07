@@ -68,9 +68,13 @@ For reader convenience when interpreting our re-analyses in Sections~\ref{sec:ca
 Evaluation dimension & Reported upstream figure (Ji et al.~\cite{ji2026edgerock}) & Role in our independent audit\\
 \midrule
 AIME 2024--2026 (pass@1) & EdgeRock-4B $82.9\%$ vs.\ Qwen3.5-4B $86.1\%$ ($96.3\%$ ratio); 16 bounded-state peers $\le 18.8\%$ & Establishes bounded-state math viability motivating our formal analysis\\
-29 text benchmarks (mean) & EdgeRock-4B $77.2\%$ vs.\ Qwen3.5-4B $79.7\%$ ($-2.5$\,pp) & Stratified in Section~\ref{sec:reanalysis} into 8 gains vs.\ 21 regressions across 6 domains\\
+29 text benchmarks (mean) & EdgeRock-4B $77.2\%$ vs.\ Qwen3.5-4B $79.7\%$ ($-2.5$\,pp) & Stratified in Section~\ref{sec:reanalysis} into 8 gains vs.\ 21 regressions across five descriptive groups\\
 6 single-image VQA tasks & EdgeRock-4B $84.9\%$ vs.\ Qwen3.5-4B $89.1\%$ ($95.3\%$ ratio) & Baseline multimodal reference; motivates our \texttt{multimodal\_slot\_competition} track\\
-Long-context retrieval (16K--130K) & EdgeRock-4B $96.9\%\to 96.4\%$ vs.\ Qwen3.5-4B $94.1\%\to 0.4\%$ & Contrasted with variable binding ($53.1\%$), sensitivity ($89.8\%$), and stability ($96.5\%$)\\
+Distant memory (16K--130{,}000 input tokens) &
+EdgeRock-4B, RMA on vs.\ off at inference:
+$964/1{,}024$ ($94.1\%$) vs.\ $4/1{,}024$ ($0.4\%$) correct queries &
+All four answers correct in $205/256$ vs.\ $0/256$ contexts.
+This tests dependence on the eight RMA modules in the adapted checkpoint.\\
 Historical Hopper sweep & $12{,}124$ vs.\ $1{,}889$ output tok/s ($6.42\times$, $32\mathrm{K}+32\mathrm{K}$, $B=512$ vs.\ $64$, \texttt{k=8}) & Contextualized by our $3.39\times$ synthetic-to-realistic workload audit (Section~\ref{sec:h100-workloads})\\
 Upstream H800 qual.\ (\texttt{2026-10-18}) & $B=1$: $210.726$ output tok/s ($14.270\,\mathrm{GiB}$); $B=512$: $8{,}217.190$ ($63.548\,\mathrm{GiB}$) & Independently reproduced on H100 SXM ($205.040$ / $8{,}026.025$ output tok/s, Section~\ref{sec:h100-qual})\\
 \bottomrule

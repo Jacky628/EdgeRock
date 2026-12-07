@@ -8,21 +8,26 @@ While Ji et al.~\cite{ji2026edgerock} report historical pre-release Hopper 80GB 
 
 Table~\ref{tab:h100-main} and Figure~\ref{fig:h100-workloads}b summarize our independent H100 SXM qualification under the released \texttt{bf16\_non\_anchor} + deterministic grouped \texttt{EFFICIENT\_ATTENTION} physical-ring runtime (\texttt{fast} profile, independent prompts \texttt{k=1}):
 \begin{itemize}
-\item \textbf{Bitwise-repeatable $B=1$ and $B=512$ runs:} Across three fresh processes on $4\mathrm{K}+2\mathrm{K}$, $B=1$ achieves median \textbf{205.040 output tok/s} (trials $201.871 / 205.864 / 205.040$; median decode $207.411\,\mathrm{tok/s}$) at $14.270\,\mathrm{GiB}$ allocated ($14.438\,\mathrm{GiB}$ reserved), and $B=512$ achieves median \textbf{8,026.025 output tok/s} (trials $8029.830 / 8022.867 / 8026.025$; $12{,}218.44\,\mathrm{tok/s}$ decode on median run) at $63.578\,\mathrm{GiB}$ allocated ($66.230\,\mathrm{GiB}$ reserved) with $5{,}317{,}853{,}184\,\mathrm{B}$ ($4.95\,\mathrm{GiB}$) shared packed BF16 weights ($216$ bitwise checks). Independent 2-process runs produce identical output token SHA-256 digests at both $B=1$ ($4\mathrm{K}+512$) and $B=512$ ($131{,}072$ tokens).
+\item \textbf{Throughput and separate digest checks for $B=1$ and $B=512$ runs:} Across three fresh processes on $4\mathrm{K}+2\mathrm{K}$, $B=1$ achieves median \textbf{205.040 output tok/s} (trials $201.871 / 205.864 / 205.040$; median decode $207.411\,\mathrm{tok/s}$) at $14.270\,\mathrm{GiB}$ allocated ($14.438\,\mathrm{GiB}$ reserved), and $B=512$ achieves median \textbf{8,026.025 output tok/s} (trials $8029.830 / 8022.867 / 8026.025$; $12{,}218.44\,\mathrm{tok/s}$ decode on median run) at $63.578\,\mathrm{GiB}$ allocated ($66.230\,\mathrm{GiB}$ reserved) with $5{,}317{,}853{,}184\,\mathrm{B}$ ($4.95\,\mathrm{GiB}$) shared packed BF16 weights ($216$ bitwise checks). Independent 2-process runs produce identical output token SHA-256 digests at both $B=1$ ($4\mathrm{K}+512$) and $B=512$ ($1024+256$, $131{,}072$ output tokens).
 \item \textbf{Constant memory at $128\mathrm{K}$ prefill and $B=32$ dynamic refill:} A $B=1$, $128\mathrm{K}+4\mathrm{K}$ run peaks at \textbf{16.000\,GiB} allocated ($16.529\,\mathrm{GiB}$ reserved)—only $+1.73\,\mathrm{GiB}$ above $4\mathrm{K}$ prefill—sustaining $208.540$ decode tok/s ($\mathrm{TTFT}=2.997\,\mathrm{s}$, $180.970$ output tok/s). Dynamic slot refill at $B=32$ ($64$ logical requests, $32$ refilled) sustains $1{,}548.28$ decode tok/s at $18.314\,\mathrm{GiB}$ allocated ($18.889\,\mathrm{GiB}$ reserved).
 \end{itemize}
 
 \begin{table}[!htbp]
 \centering\footnotesize
 \setlength{\tabcolsep}{4.5pt}
-\caption{Our independent Hopper H100 SXM evaluation (\texttt{2026-12-02}, \texttt{PyTorch 2.8.0+cu128}, \texttt{bf16\_non\_anchor}, \texttt{fast} profile). Full SHA-256 hashes and per-trial receipts appear in Appendix~\ref{app:h100-receipts}.}
+\caption{Archived H100 SXM measurements on the native fast profile. Output rates are medians of three processes for the two
+$4\mathrm{K}+2\mathrm{K}$ rows. At $B=512$, the median-output run
+decoded at $12{,}218.44$ tokens/s, while the median decode rate was
+$12{,}216.63$ tokens/s. Separate output-digest comparisons used
+$4096+512$ at $B=1$ and $1024+256$ at $B=512$.
+Appendix~\ref{app:h100-receipts} gives abbreviated digests.}
 \label{tab:h100-main}
 \begin{tabularx}{\linewidth}{@{}lrrrrY@{}}
 \toprule
 Experiment / Workload & Output TPS & Decode TPS & Alloc.\ (GiB) & Res.\ (GiB) & Key verification finding\\
 \midrule
-$B=1$, 4K+2K (3 procs, \texttt{k=1}) & 205.040 & 207.411 & 14.270 & 14.438 & 2-proc SHA-256 bitwise match\\
-$B=512$, 4K+2K (3 procs, \texttt{k=1}) & 8,026.025 & 12,218.44 & 63.578 & 66.230 & $4.95\,\mathrm{GiB}$ shared weights (216 checks); 2-proc match\\
+$B=1$, 4K+2K (3 procs, \texttt{k=1}) & 205.040 & 207.411 & 14.270 & 14.438 & Separate $4096+512$ digest check\\
+$B=512$, 4K+2K (3 procs, \texttt{k=1}) & 8,026.025 & 12,218.44 & 63.578 & 66.230 & $4.95\,\mathrm{GiB}$ shared weights (216 checks); separate digest check\\
 $B=1$, 128K+4K (1 run, \texttt{k=1}) & 180.970 & 208.540 & 16.000 & 16.529 & $\mathrm{TTFT}=2.997\,\mathrm{s}$; $O(1)$ memory confirmed\\
 $B=32$ refill (64 req, 512 cap) & 1,098.30 & 1,548.28 & 18.314 & 18.889 & $32$ refilled attempts, $64$ committed groups\\
 \midrule
