@@ -196,6 +196,8 @@ def paired_cluster_bootstrap_ci(
         if strata_key and any(row[strata_key] != rows[0][strata_key] for row in rows):
             raise ValueError("A paired cluster spans multiple strata")
         strata[rows[0][strata_key] if strata_key else None].append(key)
+    if all(len(ids) <= 1 for ids in strata.values()):
+        return dict(result, reason="no_within_stratum_variation", unreliable_single_cluster=True)
     draws = []
     for _ in range(n_boot):
         sampled = [cid for ids in strata.values() for cid in rng.choices(ids, k=len(ids))]

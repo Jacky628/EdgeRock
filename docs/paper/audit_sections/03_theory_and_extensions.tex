@@ -55,7 +55,11 @@ A hard index selection supplies no pathwise learning signal to an isolated score
 (y_{l,b,i,g}-y_{l,b,j,g})\,\operatorname{softplus}\!\Bigl(m - \bigl(a_{l,b,i,g}-a_{l,b,j,g}\bigr)\Bigr),
 \label{eq:joint-loss}
 \end{align}
-over ordered pairs $\mathcal P_{l,b,g}=\{(i,j)\in\mathcal B_b^2 : y_{l,b,i,g}-y_{l,b,j,g}>\epsilon_u\}$ ($m=0.25,\epsilon_u=10^{-4}$). Non-local post-hoc utilities $y_{l,b,i,g}$ are computed offline under \texttt{torch.no\_grad()} strictly over future query positions $q$ satisfying $q-i\ge W$ (after token $i$ exits local SWA) within horizon $H_b=4$ blocks, so future context provides \emph{training targets only} while the student scorer remains strictly causal. We implement four utility proxies—gate-weighted attention mass, value-norm-weighted attention, closed-form leave-one-out read-vector sensitivity $\|r-r_{-k}\|_2=\frac{w_k}{1-w_k}\|v_k-r\|_2$, and counterfactual FP64 output KL—together with a four-stage freeze/unfreeze trainer (Appendix~\ref{app:theory-training}).
+over ordered pairs $\mathcal P_{l,b,g}=\{(i,j)\in\mathcal B_b^2 : y_{l,b,i,g}-y_{l,b,j,g}>\epsilon_u\}$ ($m=0.25,\epsilon_u=10^{-4}$). Let $|\mathcal P_l|$ count eligible ordered pairs across examples,
+blocks and groups in layer $l$. If valid tokens exist but no pair
+qualifies, the layer loss is the mean squared error between scores
+and blockwise, groupwise mean-centered utilities over valid tokens.
+An empty valid batch contributes zero. Offline utility targets can use future queries with $W_l\le q-i<W_l+H_bC$ ($H_b=4$). Appendix~\ref{app:theory-training} describes four proxies. The controlled experiment below uses synthetic labels instead of these proxies.
 
 \paragraph{Minimal reproducible verification.}
 On a 4-layer CPU synthetic binding benchmark ($C=4,K=4$, 25 AdamW steps, seed 42; Figure~\ref{fig:scorer-null}a), pure $\mathcal L_{\mathrm{LM}}$ yields exact $\|\nabla_{\theta_{\mathrm{adm}}}\|_2 = 0.0$ and static held-out ranking accuracy ($14.6\%$), confirming Theorem~\ref{thm:grad-blocking}. Enabling Equation~\ref{eq:joint-loss} restores a non-zero step-0 gradient norm of $0.0792$, driving held-out pairwise ranking accuracy from $14.6\%$ to $100.0\%$ and committed anchor hit rate from $15.0\%$ to $80.0\%$.
@@ -70,7 +74,7 @@ On a 4-layer CPU synthetic binding benchmark ($C=4,K=4$, 25 AdamW steps, seed 42
 \subsection{Backward-Compatible RMA Extensions and Hopper Triton Verification}
 \label{sec:extensions}
 
-To address Propositions~\ref{prop:threshold-monotonicity}--\ref{prop:null-dilution} while preserving EdgeRock-4B checkpoint compatibility, frozen optimization hashes, and the 9-field \texttt{IndependentMemoryState} schema (with all flags disabled by default), we implement four modular extensions (complete equations in Appendix~\ref{app:theory-training}):
+We group optional changes into four families. Appendix~\ref{app:theory-training} specifies the equations. The default configuration retains the baseline read and write rules.
 \begin{enumerate}
 \item \textbf{Occupancy-adjusted null logit.} For $n_g>0$ we set $\ell_{0,h}=\log n_g+b_h^{\mathrm{null}}$, with a separate empty-bank branch (Appendix~\ref{app:theory-training}). For zero anchor logits the null probability is $\sigma(b_h^{\mathrm{null}})$. The archived H100 comparison reports maximum absolute BF16 discrepancies of $0.0156$ for indexed prefill and $0.0312$ for four-split decode.
 \item \textbf{Quota, age-bias, causal EMA feedback, and block-end admission:} We provide (i) an associative static split $K=K_{\mathrm{long}}+K_{\mathrm{recent}}$ with position deduplication and bidirectional backfill; (ii) prefix-scan-invariant linear age bias $\tilde a_t=a_t+\lambda_{\mathrm{age}}t$ (where query step $t$ cancels in pairwise comparisons); (iii) blockwise causal EMA read-feedback rescoring stored outside the 9 dataclass fields; and (iv) block-end contextualized admission over completed blocks only (zero cross-block leakage).

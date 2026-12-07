@@ -1,38 +1,55 @@
 \FloatBarrier
-\section{Cluster-Bootstrap Inference, Causal Attribution Rules, and Seven-Track Stress Protocol}
+\section{Cluster Resampling, Intervention Signatures, and Stress Tests}
 \label{app:diagnostics-stats}
 
 \subsection{Cluster-Level and Synchronized Paired Cluster-Bootstrap Inference}
 
-In multi-rollout reasoning evaluations ($K_{\mathrm{eval}}\in\{16,64\}$ rollouts per question) and multi-query long-context memory tests ($4$ queries per context), individual attempts within the same prompt or context share latent difficulty and exhibit strong intra-cluster correlation. Treating attempts as i.i.d.\ Bernoulli draws understates sampling variance and yields anti-conservative confidence intervals.
+Repeated attempts can be correlated within a prompt. Under positive intracluster correlation, treating them as independent can understate uncertainty~\cite{cluster_bootstrap}.
+The module \texttt{runtime/evaluation/statistics.py} provides
+\texttt{cluster\_bootstrap\_ci} and \texttt{paired\_cluster\_bootstrap\_ci}
+(default $1{,}000$ draws, seed $20260923$).
+In \texttt{runtime/evaluate.py}, \texttt{source\_interval} uses
+\texttt{source\_sample\_id} for text, \texttt{pair\_id} for memory,
+\texttt{context\_id} for stress, and task-dependent identifiers
+for vision. Clusters are sampled with replacement within each
+specified stratum. We recompute the benchmark callback when supplied
+and otherwise use the observation mean. The interval uses the
+$2.5$th and $97.5$th percentiles. Paired resampling requires full
+identity coverage and shares draws across systems. The 29 published
+score differences are descriptive.
+The paired routine reports the descriptive tail fraction
+$\min\{1,2\min(\Pr_*(\Delta^*\le0),\Pr_*(\Delta^*\ge0))\}$.
+We do not use it as a calibrated significance test.
+When every stratum contains only one cluster, resampling cannot
+estimate between-cluster uncertainty. Such intervals should be
+marked non-estimable.
 
-Our evaluation scorer (\texttt{runtime/scoring/stats.py}) provides two non-parametric bootstrap estimators~\cite{cluster_bootstrap}—cluster-level \texttt{cluster\_bootstrap\_ci} and synchronized paired \texttt{paired\_cluster\_bootstrap\_ci}:
-\begin{enumerate}
-\item Partition scored records into $M$ disjoint clusters $\{G_1,\ldots,G_M\}$ keyed by \texttt{question\_id} (for text/vision benchmarks) or \texttt{context\_id} (for long-context/stress diagnostics).
-\item For each bootstrap replicate $r\in\{1,\ldots,B_{\mathrm{boot}}\}$ (default $B_{\mathrm{boot}}=2{,}000$, deterministic fixed seed), draw $M$ cluster indices $i_1,\ldots,i_M\stackrel{\text{i.i.d.}}{\sim}\mathrm{Uniform}\{1,\ldots,M\}$ and invoke the exact benchmark macro-aggregation callback $\hat\theta^{(r)}=T(G_{i_1},\ldots,G_{i_M})$ (preserving hierarchical subtask weights rather than flattening to attempt-level means).
-\item Report percentile $95\%$ confidence intervals $[\hat\theta_{(0.025)},\hat\theta_{(0.975)}]$. For comparing two checkpoints $A$ and $B$ evaluated on identical prompts, paired bootstrap reuses the \emph{same} resampled cluster indices $(i_1,\ldots,i_M)$ for both models to estimate $\Delta^{(r)}=T_A-T_B$, cancelling shared prompt-difficulty variance and returning a two-sided bootstrap $p$-value.
-\end{enumerate}
+\subsection{Variable-binding intervention signatures}
+\texttt{runtime/diagnostics/variable\_binding.py} implements
+\texttt{run\_variable\_binding\_attribution}. We compare a baseline
+with forced retention, forced retention with source KV zeroed,
+suppression of RMA outputs across the selected layers throughout
+the forward pass, and a refreshed input. The margin is the target
+logit minus the distractor logit at the final input position.
+A correct baseline prediction takes precedence. Otherwise we collect
+candidate signatures for admission, gate closure, write insensitivity,
+and routing. A unique candidate is returned only without the
+downstream-insensitivity flag. With no candidates, a recorded baseline
+read, an absolute ablation effect above $10^{-4}$, and a refresh gain
+above $10^{-4}$ yield the utilization label. All remaining cases
+return \texttt{insufficient\_evidence}. These seven possible outputs
+are operational labels. Injected faults do not establish the mechanism
+frequencies in the 64 published variable-binding contexts.
 
-\subsection{Formal 6-Class Four-Way Variable-Binding Causal Attribution Rules}
-
-To diagnose why EdgeRock-4B scores $53.1\%$ on long-range variable binding despite high retrieval sensitivity ($89.8\%$)~\cite{ji2026edgerock}, \texttt{run\_variable\_binding\_attribution} (\texttt{runtime/diagnostics/variable\_binding\_attribution.py}) runs five matched forward passes on a target query at position $T$ given tracked binding source token positions $\mathcal P^*$, correct target token $y^+$, and competing distractor token $y^-$. Defining the target-vs.-distractor logit margin $\Delta m(\mathcal I)=\ell_{y^+}(\mathcal I)-\ell_{y^-}(\mathcal I)$ under intervention $\mathcal I\in\{\mathrm{base},\mathrm{force},\mathrm{mask},\mathrm{ablate},\mathrm{refresh}\}$, where:
+\paragraph{Candidate rules.}
+Write $m_X$ for the target--distractor margin under baseline $B$, forced retention $F$, masked forced retention $M$, ablation $A$, or refresh $R$. Survival and read indicators aggregate by logical OR over tracked positions and layers. The recorder requires a tracked attention weight above $10^{-4}$ for a read. For the forced run, let $g$ be the largest absolute gate, $u$ the largest mean pre-gate vector norm over layers with open gates, $v$ the largest mean post-gate vector norm, and $z$ the layer-average null weight, all at the query. With $\epsilon=10^{-6}$, the downstream flag is $g>\epsilon$, $u>\epsilon$, $v\le\epsilon$. We collect all applicable signatures:
 \begin{itemize}
-\item $\mathrm{base}$ is the unmodified causal forward pass;
-\item $\mathrm{force}$ applies quarantined oracle forced retention (\texttt{is\_oracle\_diagnostic=True}, injecting $a_{p,g}\gets +10^6$ for $p\in\mathcal P^*$ across all RMA layers);
-\item $\mathrm{mask}$ retains $\mathcal P^*$ in $\mathcal M_{b(T)}$ under $\mathrm{force}$ while zeroing its written memory keys/values;
-\item $\mathrm{ablate}$ masks RMA reads at query position $T$;
-\item $\mathrm{refresh}$ appends a local SWA refresh echo of the binding statement inside the active $W=1{,}024$ window;
+\item Admission: no baseline survivor and $m_F-m_B>10^{-5}$.
+\item Gate: $g\le\epsilon$.
+\item Routing: forced survival and either no forced read or $z\ge 0.5$.
+\item Write: $g>\epsilon$, a forced read, $z<0.5$, no downstream flag, $|m_F-m_M|\le10^{-5}$, and either $u\le\epsilon$ or $m_R-m_F>10^{-4}$.
 \end{itemize}
-each example is deterministically classified in priority order:
-\begin{enumerate}
-\item \texttt{correct}: Baseline top-1 prediction equals $y^+$.
-\item \texttt{admission\_failure}: No position $p\in\mathcal P^*$ survives in $\mathcal M_{b(T)}$ under $\mathrm{base}$, and forced retention strictly improves logit margin ($\Delta m(\mathrm{force})>\Delta m(\mathrm{base})+10^{-5}$).
-\item \texttt{read\_gate\_closed}: Under $\mathrm{force}$, all RMA read gates are closed at query $T$: $\max_{l\in\mathcal L_{\mathrm{RMA}},\,h}|g_{T,h}^{(l)}|\le 10^{-6}$.
-\item \texttt{write\_representation\_failure}: Under $\mathrm{force}$, gates are open and $\mathcal P^*$ receives non-trivial query attention ($>10^{-4}$), yet the pre-gate read norm is $\le 10^{-6}$ and zeroing the written KV at $\mathcal P^*$ leaves margin unchanged ($|\Delta m(\mathrm{force})-\Delta m(\mathrm{mask})|\le 10^{-5}$).
-\item \texttt{read\_routing\_failure}: $\mathcal P^*$ survives under $\mathrm{force}$ with non-trivial written KV, yet total query attention mass on $\mathcal P^*$ is $\le 10^{-4}$ or mean null-slot probability satisfies $\bar\alpha_0\ge 0.50$.
-\item \texttt{reasoning\_utilization\_failure}: Under $\mathrm{base}$, $\mathcal P^*$ is retained and read with non-trivial causal effect ($|\Delta m(\mathrm{base})-\Delta m(\mathrm{ablate})|>10^{-4}$), yet the model still predicts incorrectly until local SWA refresh echoing boosts margin ($\Delta m(\mathrm{refresh})>\Delta m(\mathrm{base})+10^{-4}$).
-\end{enumerate}
-Cases matching none of the single-mechanism signatures (e.g., compound multi-fault failures or baseline model incapacity even with local refresh) are explicitly labeled \texttt{insufficient\_evidence} rather than force-assigned.
+The utilization condition uses $|m_B-m_A|$ and $m_R-m_B$. Forced retention can displace other records, masking changes attention normalization, and refresh changes the input. Accordingly these contrasts need not identify a unique cause.
 
 \subsection{Deterministic Seven-Track Memory Stress Suite}
 
@@ -53,7 +70,7 @@ Stress track & Target failure mechanism & Scoring \& diagnostic metrics\\
 \texttt{task\_switch\_revisit} & Cross-topic context eviction followed by late-turn return to earlier premises & Revisit exact-match recovery\\
 \texttt{semantic\_paraphrase} & Non-lexical query-to-anchor routing beyond exact surface string matching & Paraphrase retrieval exact match\\
 \texttt{unanswerable\_abstention} & Null-slot dilution (Prop.~\ref{prop:null-dilution}) under absent targets with paired answerable controls & Abstention accuracy, \texttt{hallucination\_rate}, paired control accuracy\\
-\texttt{multimodal\_slot\_competition} & Textual patch descriptors competing with symbolic facts for shared RMA slots & Exact-match retention under visual-token flooding\\
+\texttt{multimodal\_slot\_competition} & Textual patch descriptors competing with symbolic facts for shared RMA slots & Exact-match retention under textual patch-descriptor competition\\
 \bottomrule
 \end{tabularx}
 \end{table}

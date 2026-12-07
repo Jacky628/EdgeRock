@@ -485,10 +485,16 @@ def score(args):
         'external_timeout_seconds':180,**counts}}}
     context=mp.get_context('fork')
     started=time.time()
-    engine_ctx = contextlib.nullcontext(None) if suite in {'vision', 'memory'} else scoring.shared_scoring_engine(config, context)
-    with engine_ctx as engine:
-        with ProcessPoolExecutor(args.cpu_workers,mp_context=context,initializer=init_scoring,initargs=(engine,suite,args.model)) as pool:
-            count=sum(pool.map(score_fragment,tasks))
+    if suite == 'text' and args.cpu_workers == 1:
+        # A single consumer can own the verifier without a manager socket.
+        with contextlib.closing(scoring.build_engine(config)) as engine:
+            init_scoring(engine, suite, args.model)
+            count = sum(map(score_fragment, tasks))
+    else:
+        engine_ctx = contextlib.nullcontext(None) if suite in {'vision', 'memory'} else scoring.shared_scoring_engine(config, context)
+        with engine_ctx as engine:
+            with ProcessPoolExecutor(args.cpu_workers,mp_context=context,initializer=init_scoring,initargs=(engine,suite,args.model)) as pool:
+                count=sum(pool.map(score_fragment,tasks))
     with ThreadPoolExecutor(args.cpu_workers) as pool:
         parts=list(pool.map(lambda p:pq.read_table(p,use_threads=False).to_pylist(),sorted(destination.glob('*.parquet'))))
     rows=[r for part in parts for r in part]

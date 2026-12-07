@@ -195,49 +195,9 @@ def run_variable_binding_attribution(
         )
         refresh_hint = _eval_with_spec(probe.refresh_input_ids, None)
 
-        active_signals: list[str] = []
-        if not baseline["survived_to_query"]:
-            active_signals.append("admission_dropped")
-        if force_retain["max_abs_gate"] <= 1e-6:
-            active_signals.append("read_gate_closed")
-        if not force_retain["read_at_query"] or force_retain["mean_null_attention_weight"] >= 0.50:
-            active_signals.append("read_unattended_or_null_dominated")
-        if (force_retain["max_abs_gate"] > 1e-6 and force_retain["max_pre_gate_norm"] > 1e-6
-                and force_retain["max_post_gate_norm"] <= 1e-6):
-            active_signals.append("downstream_projection_insensitive")
-        if (
-            force_retain["max_abs_gate"] > 1e-6
-            and force_retain["read_at_query"]
-            and force_retain["mean_null_attention_weight"] < 0.50
-            and "downstream_projection_insensitive" not in active_signals
-            and abs(force_retain["margin"] - write_masked["margin"]) <= 1e-5
-            and (
-                force_retain["max_pre_gate_norm"] <= 1e-6
-                or refresh_hint["margin"] > force_retain["margin"] + 1e-4
-            )
-        ):
-            active_signals.append("write_representation_insensitive")
-
-        candidates = []
-        if (not baseline["survived_to_query"]) and (force_retain["margin"] > baseline["margin"] + 1e-5):
-            candidates.append("admission_failure")
-        if "read_gate_closed" in active_signals:
-            candidates.append("read_gate_closed")
-        if "write_representation_insensitive" in active_signals:
-            candidates.append("write_representation_failure")
-        if "read_unattended_or_null_dominated" in active_signals and force_retain["survived_to_query"]:
-            candidates.append("read_routing_failure")
-        if baseline["predicted_token_id"] == probe.target_token_id:
-            category = "correct"
-        elif len(candidates) == 1 and "downstream_projection_insensitive" not in active_signals:
-            category = candidates[0]
-        elif (not candidates and baseline["read_at_query"]
-              and abs(baseline["margin"] - read_ablated["margin"]) > 1e-4
-              and refresh_hint["margin"] > baseline["margin"] + 1e-4):
-            category = "reasoning_utilization_failure"
-        else:
-            category = "insufficient_evidence"
-
+        category, active_signals = _classify_signatures(
+            baseline, force_retain, write_masked, read_ablated, refresh_hint, probe.target_token_id
+        )
         return {
             "failure_category": category,
             "active_failure_signals": active_signals,
@@ -332,3 +292,50 @@ def verify_attribution_under_injected_faults(
         "kv_corruption_fault": res_kv,
         "read_routing_fault": res_route,
     }
+
+
+def _classify_signatures(baseline, force_retain, write_masked, read_ablated, refresh_hint, target_token_id):
+    """Apply the probe rules to the five recorded outputs without rerunning the model."""
+    active_signals: list[str] = []
+    if not baseline["survived_to_query"]:
+        active_signals.append("admission_dropped")
+    if force_retain["max_abs_gate"] <= 1e-6:
+        active_signals.append("read_gate_closed")
+    if not force_retain["read_at_query"] or force_retain["mean_null_attention_weight"] >= 0.50:
+        active_signals.append("read_unattended_or_null_dominated")
+    if (force_retain["max_abs_gate"] > 1e-6 and force_retain["max_pre_gate_norm"] > 1e-6
+            and force_retain["max_post_gate_norm"] <= 1e-6):
+        active_signals.append("downstream_projection_insensitive")
+    if (
+        force_retain["max_abs_gate"] > 1e-6
+        and force_retain["read_at_query"]
+        and force_retain["mean_null_attention_weight"] < 0.50
+        and "downstream_projection_insensitive" not in active_signals
+        and abs(force_retain["margin"] - write_masked["margin"]) <= 1e-5
+        and (
+            force_retain["max_pre_gate_norm"] <= 1e-6
+            or refresh_hint["margin"] > force_retain["margin"] + 1e-4
+        )
+    ):
+        active_signals.append("write_representation_insensitive")
+
+    candidates = []
+    if (not baseline["survived_to_query"]) and (force_retain["margin"] > baseline["margin"] + 1e-5):
+        candidates.append("admission_failure")
+    if "read_gate_closed" in active_signals:
+        candidates.append("read_gate_closed")
+    if "write_representation_insensitive" in active_signals:
+        candidates.append("write_representation_failure")
+    if "read_unattended_or_null_dominated" in active_signals and force_retain["survived_to_query"]:
+        candidates.append("read_routing_failure")
+    if baseline["predicted_token_id"] == target_token_id:
+        category = "correct"
+    elif len(candidates) == 1 and "downstream_projection_insensitive" not in active_signals:
+        category = candidates[0]
+    elif (not candidates and baseline["read_at_query"]
+          and abs(baseline["margin"] - read_ablated["margin"]) > 1e-4
+          and refresh_hint["margin"] > baseline["margin"] + 1e-4):
+        category = "reasoning_utilization_failure"
+    else:
+        category = "insufficient_evidence"
+    return category, active_signals

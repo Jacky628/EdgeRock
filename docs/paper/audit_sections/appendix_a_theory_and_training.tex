@@ -4,26 +4,41 @@
 
 \subsection{Offline Post-Hoc Utility Proxies and Reference Four-Stage Curriculum}
 
-To resolve discrete top-$K$ gradient blocking (Theorem~\ref{thm:grad-blocking}) without leaking future context into the causal inference scorer $a_{t,g}=W_{a,2}\mathrm{SiLU}(W_{a,1}u_t)$, our training module (\texttt{runtime/training/scorer\_supervision.py}) computes post-hoc candidate utility targets $y_{k,g}$ offline under \texttt{torch.no\_grad()}. Given a training sequence of length $T$, let $q\in\{0,\ldots,T-1\}$ index supervised future query positions ($\texttt{labels}[q]\neq -100$) residing strictly after candidate $k$'s local window ($q-k\ge W_l$) and within a bounded future block horizon $H_b$ (default $H_b=4$ blocks) beyond $b(k)=\lfloor k/C\rfloor$. Let $w_{q,k,g,h}$ be query head $h$'s normalized RMA attention probability on candidate $k$ in KV group $g(h)=g$, and let $|g_{q,h}|$ be the query-conditioned signed gate magnitude in Equation~\ref{eq:committed-read}. We implement four selectable offline proxies:
+In \texttt{runtime/training/losses.py}, for $H_b>0$ we use
+\[
+ \mathcal Q_k=\{q<T:\ b(q)>b(k),\quad W_l\le q-k<W_l+H_b C,
+ \quad \mathrm{labels}[q]\ne-100\}.
+\]
+The label condition applies when labels are supplied. In the three
+attention proxies, weights are normalized over the preceding candidate
+slice and a null slot before distance and label masking. They need
+not equal attention on the retained bank. The KL proxy excludes a
+source--group record from reads and converts projected logits to
+FP64 for log-softmax and KL accumulation.
+The utility mask uses the label at position $q$, whereas the
+next-token loss at $q$ uses the label at $q+1$. These conventions
+can select different positions at response boundaries. We therefore
+describe the former as a position mask and do not assume exact
+alignment with the next-token loss. The sums below run over $\mathcal Q_k$. We write $w_{q,k,g,h}$ for the slice-normalized proxy weight, $g_{q,h}$ for the signed gate, and $\mathcal H_g$ for heads in group $g$.
 \begin{enumerate}
 \item \textbf{Gate-weighted attention mass (\texttt{attention\_mass}):}
 \begin{equation}
-y_{k,g} = \sum_{q:\,q-k\ge W_l}\frac{1}{|\mathcal H_g|}\sum_{h\in\mathcal H_g} |g_{q,h}|\,w_{q,k,g,h}.
+y_{k,g} = \sum_{q\in\mathcal Q_k}\frac{1}{|\mathcal H_g|}\sum_{h\in\mathcal H_g} |g_{q,h}|\,w_{q,k,g,h}.
 \label{eq:proxy-mass}
 \end{equation}
 \item \textbf{Value-norm-weighted attention (\texttt{value\_norm\_weighted\_attention}):}
 \begin{equation}
-y_{k,g} = \sum_{q:\,q-k\ge W_l}\|v_{k,g}\|_2\,\max_{h\in\mathcal H_g}\bigl(|g_{q,h}|\,w_{q,k,g,h}\bigr).
+y_{k,g} = \sum_{q\in\mathcal Q_k}\|v_{k,g}\|_2\,\max_{h\in\mathcal H_g}\bigl(|g_{q,h}|\,w_{q,k,g,h}\bigr).
 \label{eq:proxy-vnorm}
 \end{equation}
 \item \textbf{Closed-form leave-one-out read-vector sensitivity (\texttt{read\_vector\_sensitivity}):}
-Since dropping candidate $k$ rescales remaining probabilities by $(1-w_{q,k,g,h})^{-1}$, the exact Euclidean perturbation to read vector $r_{q,h}$ is $\|r_{q,h}-r_{q,h}^{(-k)}\|_2=\frac{w_{q,k,g,h}}{1-w_{q,k,g,h}}\|v_{k,g}-r_{q,h}\|_2$, giving
+For a fixed attention distribution and $w_k<1$, removing one entry gives $r_{-k}=(r-w_kv_k)/(1-w_k)$ if all other logits remain fixed, including the null logit. Thus the exact change is $w_k\|v_k-r\|_2/(1-w_k)$. The implemented proxy below clips the denominator and need not equal a rerun with an occupancy-dependent null logit.
 \begin{equation}
-y_{k,g} = \sum_{q:\,q-k\ge W_l}\max_{h\in\mathcal H_g}\!\left(|g_{q,h}|\,\frac{w_{q,k,g,h}}{\max(1-w_{q,k,g,h},10^{-4})}\|v_{k,g}-r_{q,h}\|_2\right).
+y_{k,g} = \sum_{q\in\mathcal Q_k}\max_{h\in\mathcal H_g}\!\left(|g_{q,h}|\,\frac{w_{q,k,g,h}}{\max(1-w_{q,k,g,h},10^{-4})}\|v_{k,g}-r_{q,h}\|_2\right).
 \label{eq:proxy-loo}
 \end{equation}
 \item \textbf{Counterfactual FP64 output KL (\texttt{counterfactual\_kl}):}
-For short calibration sequences, we run an intervention pass masking $(k,g)$ out of layer $l$'s committed bank and accumulate $\sum_{q:\,q-k\ge W_l}\mathrm{KL}\bigl(p_\theta(\cdot\mid x_{\le q})\,\|\,p_\theta^{(-(k,g))}(\cdot\mid x_{\le q})\bigr)$ in FP64.
+For short sequences we exclude the selected source--group record from a layer's read softmax and compute $\sum_{q\in\mathcal Q_k}\mathrm{KL}(p_\theta(\cdot\mid x_{\le q})\|p_\theta^{(-(k,g))}(\cdot\mid x_{\le q}))$. The model forward and vocabulary projection retain their original precision.
 \end{enumerate}
 
 Table~\ref{tab:stage-recipes} documents our reference four-stage conversion curriculum (\texttt{runtime/training/stages.py}), implementing the stage progression sketched by Ji et al.~\cite{ji2026edgerock} with explicit scorer ranking weights $\lambda_{\mathrm{rank}}$. In stage $\mathrm{RLVR}$, the standard next-token loss $\mathcal L_{\mathrm{LM}}$ in Equation~\ref{eq:joint-loss} is replaced by a group-normalized policy gradient objective $\mathcal L_{\mathrm{PG}}=-\mathbb E[\hat A\,\bar\ell_{\mathrm{resp}}]$ with $\hat A=(R-\mu_R)/(\sigma_R+10^{-6})$ while retaining $\lambda_{\mathrm{rank}}\mathcal L_{\mathrm{rank}}$.
