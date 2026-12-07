@@ -61,13 +61,15 @@ qualifies, the layer loss is the mean squared error between scores
 and blockwise, groupwise mean-centered utilities over valid tokens.
 An empty valid batch contributes zero. Offline utility targets can use future queries with $W_l\le q-i<W_l+H_bC$ ($H_b=4$). Appendix~\ref{app:theory-training} describes four proxies. The controlled experiment below uses synthetic labels instead of these proxies.
 
-\paragraph{Minimal reproducible verification.}
-On a 4-layer CPU synthetic binding benchmark ($C=4,K=4$, 25 AdamW steps, seed 42; Figure~\ref{fig:scorer-null}a), pure $\mathcal L_{\mathrm{LM}}$ yields exact $\|\nabla_{\theta_{\mathrm{adm}}}\|_2 = 0.0$ and static held-out ranking accuracy ($14.6\%$), confirming Theorem~\ref{thm:grad-blocking}. Enabling Equation~\ref{eq:joint-loss} restores a non-zero step-0 gradient norm of $0.0792$, driving held-out pairwise ranking accuracy from $14.6\%$ to $100.0\%$ and committed anchor hit rate from $15.0\%$ to $80.0\%$.
+\paragraph{Paired synthetic experiment.}
+We compared $\lambda_{\rm rank}=0$ and $1$ on a four-layer CPU model ($C=K=4$, $W=8$). For each seed 42--46 we reset the scorer output projection once, copied the resulting model into both arms, and used identical training batches and held-out examples. Each arm took 25 AdamW steps (learning rate $0.02$, weight decay $10^{-4}$, batch size eight, length 24) with the M0 trainable parameter set. The first five blocks each contain one synthetic anchor from a designated token set. On 16 held-out sequences, we compare the group-averaged score of each anchor to three distractors in its block (240 pairs). Retention counts final-bank hits across both KV groups (160 opportunities).
+
+After 25 steps, joint training achieved $100.00\%$ ranking accuracy in all five runs, versus $52.83\%$ (sample SD $12.39$ pp) with LM loss alone. The paired gain was $47.17$ pp (SD $12.39$ pp). Retention reached the four-of-five capacity ceiling of $80.00\%$ versus $20.38\%$ (SD $4.02$ pp). Both scorer weight gradients were absent in every LM-only update. The joint arm had nonzero gradients for both projections on its first update in each run. Other trainable parameters can change the scorer inputs even without scorer gradients. These results establish learnability of a synthetic token cue. They do not measure the quality of the four offline proxies or performance on long-range binding.
 
 \begin{figure}[!tbp]
 \centering
 \includegraphics[width=\linewidth]{fig1_scorer_and_null.pdf}
-\caption{\textbf{Original verification of scorer gradient unblocking and null-slot calibration.} \textbf{(a)} Live 4-layer CPU synthetic binding reproduction (seed 42): pure $\mathcal L_{\mathrm{LM}}$ yields $\|\nabla_{\theta_{\mathrm{adm}}}\|_2=0.0$, whereas Equation~\ref{eq:joint-loss} lifts held-out ranking accuracy to $100.0\%$ and anchor hit rate to $80.0\%$. \textbf{(b)} Proposition~\ref{prop:null-dilution} null-slot mass $\alpha_0(n)$ collapses to $0.098\%$ at $K=1{,}024$ under fixed $\ell_0=0$, whereas our capacity-aware $\ell_{0,h}=\log n+b_h^{\mathrm{null}}$ remains invariant across occupancy (verified in H100 SXM Triton BF16 kernels).}
+\caption{(a) Held-out ranking accuracy after a shared initialization. Lines are means over five paired seeds and shading shows one sample standard deviation. (b) Analytical null weights for equal anchor logits $c$. The occupancy-adjusted curves use $c=0$.}
 \label{fig:scorer-null}
 \end{figure}
 
