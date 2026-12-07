@@ -6,9 +6,11 @@
 
 Repeated attempts can be correlated within a prompt. Under positive intracluster correlation, treating them as independent can understate uncertainty~\cite{cluster_bootstrap}.
 The module \texttt{runtime/evaluation/statistics.py} provides
-\texttt{cluster\_bootstrap\_ci} and \texttt{paired\_cluster\_bootstrap\_ci}
+ordinary and paired cluster bootstrap intervals
 (default $1{,}000$ draws, seed $20260923$).
-In \texttt{runtime/evaluate.py}, \texttt{source\_interval} uses
+
+
+The evaluator (\texttt{runtime/evaluate.py}) groups observations in \texttt{source\_interval} using
 \texttt{source\_sample\_id} for text, \texttt{pair\_id} for memory,
 \texttt{context\_id} for stress, and task-dependent identifiers
 for vision. Clusters are sampled with replacement within each

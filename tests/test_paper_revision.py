@@ -81,7 +81,16 @@ def test_position_mask_and_horizon(model):
         targets = compute_posthoc_utility(model, ids, labels=labels, horizon_blocks=4)
         assert all(bool(t[0, 0].sum() > 0) == (8 <= q < 24) for t in targets.values())
         assert (labels[:, 1:] != -100).nonzero()[0, 1] == q - 1
-    assert [d for d in (1023, 1024, 2047, 2048) if 1024 <= d < 1024+4*256] == [1024, 2047]
+    for idx in model.config.fixed_memory_swa_layers:
+        mem = model.model.layers[idx].memory
+        mem.window, mem.max_chunk = 1024, 256
+    ids = torch.arange(2049)[None] % model.config.vocab_size
+    for q in (1023, 1024, 2047, 2048):
+        labels = torch.full_like(ids, -100)
+        labels[0, q] = 1
+        targets = compute_posthoc_utility(model, ids, labels=labels, horizon_blocks=4)
+        assert targets and all(bool(t[0, 0].sum() > 0) == (q in (1024, 2047))
+                               for t in targets.values())
 
 
 class ReplayDraft(DraftProposer):
@@ -130,8 +139,10 @@ def test_diagnostic_priority_and_abstention():
     force = dict(base, max_abs_gate=1., max_pre_gate_norm=1., max_post_gate_norm=1.,
                  mean_null_attention_weight=.1)
     def label(b=base, f=force, mask=1., ablate=0., refresh=0.):
-        return _classify_signatures(b, f, dict(margin=mask), dict(margin=ablate),
-                                    dict(margin=refresh), 1)[0]
+        category, signals = _classify_signatures(
+            b, f, dict(margin=mask), dict(margin=ablate), dict(margin=refresh), 1)
+        print(category, signals)
+        return category
     assert label() == 'insufficient_evidence'
     dropped = dict(base, survived_to_query=False)
     better = dict(force, margin=1.)

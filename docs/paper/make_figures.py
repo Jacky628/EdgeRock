@@ -33,7 +33,7 @@ plt.rcParams.update(
 def make_fig1() -> dict:
     traces = [json.loads((ROOT / "revision/E1" / f"pair-{seed}.json").read_text())
               for seed in range(42, 47)]
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.85), dpi=300)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 3.25), dpi=300)
     steps = np.arange(26)
     for arm, label, color in (("joint", "LM + ranking", "#1F5AA6"), ("lm", "LM only", "#B04434")):
         values = 100*np.array([[r["ranking_accuracy"] for r in t[arm]] for t in traces])
@@ -62,14 +62,15 @@ def make_fig1() -> dict:
     ax2.set_xscale("log", base=2)
     ax2.set_xticks([1, 4, 16, 64, 256, 1024])
     ax2.set_xticklabels(["1", "4", "16", "64", "256", "1024"])
-    ax2.set_title(r"(b) Null-Slot Mass $\alpha_0(n)$: Fixed vs.\ Capacity-Aware")
+    ax2.set_title(r"(b) Null mass $\alpha_0(n)$: Fixed and adaptive")
     ax2.set_xlabel("Committed bank occupancy $n$")
     ax2.set_ylabel(r"Null-slot weight $\alpha_0$ (%)")
     ax2.set_ylim(-2, 105)
     ax2.grid(True, ls="--", alpha=0.28)
-    ax2.legend(loc="upper right", frameon=True, framealpha=0.92, fontsize=6.6)
+    fig.legend(*ax2.get_legend_handles_labels(), loc="lower center", ncol=3,
+               frameon=False, fontsize=6.6, columnspacing=1.2)
 
-    fig.tight_layout(pad=0.9)
+    fig.tight_layout(pad=0.9, rect=(0, .15, 1, 1))
     out = FIG_DIR / "fig1_scorer_and_null.pdf"
     fig.savefig(out)
     plt.close(fig)
@@ -204,8 +205,8 @@ def make_fig4() -> None:
         ax1.text(bar.get_x() + bar.get_width() / 2, v + 0.14, f"{v:.3f} s", ha="center", va="bottom", fontsize=7.3)
     ax1.annotate(
         f"{http['speedup_ratio']:.2f}x cold/warm\n(1,632 prompt tok)",
-        xy=(1, http["req2_seconds"]),
-        xytext=(1.12, 6.25),
+        xy=(1.22, http["req2_seconds"]),
+        xytext=(1.30, 6.25),
         fontsize=7.2,
         bbox=dict(boxstyle="round,pad=0.22", fc="#F4F7FB", ec="#1F5AA6", lw=0.7),
         arrowprops=dict(arrowstyle="->", color="#1F5AA6", lw=0.8),

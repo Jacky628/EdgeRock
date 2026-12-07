@@ -15,12 +15,12 @@
 
 \ifanonymous
   \hypersetup{
-    pdftitle={Auditing and Extending Constant-Memory Hybrid Reasoning Models: Theory, Causal Diagnostics, and Transactional Serving on EdgeRock-4B},
+    pdftitle={Auditing and Extending Constant-Memory Hybrid Reasoning Models: Theory, Intervention-Based Diagnostics, and Transactional Serving on EdgeRock-4B},
     pdfauthor={Anonymous Authors}
   }
 \else
   \hypersetup{
-    pdftitle={Auditing and Extending Constant-Memory Hybrid Reasoning Models: Theory, Causal Diagnostics, and Transactional Serving on EdgeRock-4B},
+    pdftitle={Auditing and Extending Constant-Memory Hybrid Reasoning Models: Theory, Intervention-Based Diagnostics, and Transactional Serving on EdgeRock-4B},
     pdfauthor={\PaperAuthorName}
   }
 \fi
@@ -29,12 +29,12 @@
 
 \ifanonymous
   \maketitlebar
-    {Auditing and Extending Constant-Memory Hybrid Reasoning Models:\\Theory, Causal Diagnostics, and Transactional Serving on EdgeRock-4B}
+    {Auditing and Extending Constant-Memory Hybrid Reasoning Models:\\Theory, Intervention-Based Diagnostics, and Transactional Serving on EdgeRock-4B}
     {\textbf{Anonymous Authors}\\{\small Paper under double-blind review}}
     {}
 \else
   \maketitlebar
-    {Auditing and Extending Constant-Memory Hybrid Reasoning Models:\\Theory, Causal Diagnostics, and Transactional Serving on EdgeRock-4B}
+    {Auditing and Extending Constant-Memory Hybrid Reasoning Models:\\Theory, Intervention-Based Diagnostics, and Transactional Serving on EdgeRock-4B}
     {%
       \textbf{\PaperAuthorName}\\
       {\small \PaperAuthorAffiliation}\\
@@ -46,7 +46,21 @@
 \fi
 
 \begin{abstract}
-\noindent Constant-memory hybrid reasoning models eliminate $\Theta(P+N)$ KV-cache growth during long chain-of-thought inference. EdgeRock-4B~\cite{ji2026edgerock} converts Qwen3.5-4B into 24 Gated DeltaNet layers and eight parallel sliding-window plus Rock Memory Anchor (RMA) layers. We present an independent theoretical, mechanistic, and systems audit of EdgeRock-4B with backward-compatible training, diagnostic, architectural, and serving extensions. First, we audit the $372{,}310{,}272$ RMA parameters and four nested state tiers ($72.00\,\mathrm{MiB}$ configured KV, $71.97\,\mathrm{MiB}$ decode payload, $97.76\,\mathrm{MiB}$ 16-bit history), uncover an inherited \texttt{mtp\_num\_hidden\_layers=1} entry with zero shipped weights, prove associativity, monotone commit thresholds, and a full-bank null-slot dilution bound ($0.098\%$ at $K=1{,}024$), and resolve discrete top-$K$ gradient blocking ($\nabla_{\theta_{\mathrm{adm}}}\mathcal L_{\mathrm{LM}}=\mathbf 0$) via block-local utility margin ranking. Second, we design four binary-compatible RMA extensions—including a capacity-aware null logit in PyTorch and 4-split Hopper Triton kernels—re-analyze the 29-benchmark shifts (8 gains vs.\ 21 regressions) under three-way confounding with exact parameter-matched sidecars, and add cluster-bootstrap inference and 4-way causal attribution for the $53.1\%$ variable-binding bottleneck. Third, we formalize full-hybrid prefix snapshotting and transactional speculative decoding across irreversible commits and run an H100 SXM evaluation ($37$ receipts; $114$ tests), reproducing deterministic $B=1$ ($205.04\,\mathrm{tok/s}$) and $B=512$ ($8{,}026.03\,\mathrm{tok/s}$) runs and $16.00\,\mathrm{GiB}$ $128\mathrm{K}$ prefill, exposing a $3.39\times$ workload gap, verifying $1.26\times$ HTTP prefix-snapshot speedup and the speculative cost inequality, and isolating an upstream vLLM GDN CUDA-Graph bug while validating SGLang decode graphs.
+\noindent We audit EdgeRock-4B, a hybrid reasoning model with bounded
+per-sequence history. We account for $372{,}310{,}272$ RMA
+parameters and $97.76$ MiB of persistent history under the audited
+16-bit recurrent-state configuration. For immutable scores we
+derive a top-$K$ merge invariant and a nondecreasing full-bank
+threshold. We characterize null-slot mass and the absence of an
+LM gradient through discrete index selection alone. In five paired CPU runs on synthetic labels, auxiliary ranking improved held-out ranking accuracy by a mean of $47.17$ percentage points after 25 updates. We provide intervention probes for variable binding. Reanalysis of 29 published
+benchmarks yields eight gains and 21 declines, without isolating
+the effect of RMA. On one H100, median output rates were
+$205.04$ and $8{,}026.03$ tokens/s at batch sizes 1 and 512
+for the $4\mathrm{K}+2\mathrm{K}$ workload. One HTTP comparison
+gave a cold-to-warm latency ratio of $1.26$. In a separate
+unequal-length trial, speculative decoding had higher observed
+decode cost per emitted token. Full-scale retraining and
+mechanism attribution on the published binding set remain open.
 \end{abstract}
 
 \input{audit_sections/01_introduction.tex}
