@@ -47,25 +47,36 @@ $\mathrm{RLVR}$ & Unfrozen & 32,768 & $0.05$ & $1\times 10^{-6}$ & \texttt{atten
 
 \subsection{Exact Integer Parameter-Matched Sidecar Construction}
 
-Our sidecar \texttt{ParameterMatchedSidecarMLP} (\texttt{runtime/training/ablations.py}) isolates the $+372{,}310{,}272$ RMA parameter budget ($P_l=46{,}538{,}784$ per layer across all eight layers in $\mathcal L_{\mathrm{RMA}}$) from persistent retrieval in controlled ablations by attaching a zero-KV parallel branch at each $l\in\mathcal L_{\mathrm{RMA}}$ consisting of:
+Our sidecar \texttt{ParameterMatchedSidecarMLP} (\texttt{runtime/training/ablations.py}) represents the $+372{,}310{,}272$ RMA parameter budget ($P_l=46{,}538{,}784$ per layer across all eight layers in $\mathcal L_{\mathrm{RMA}}$) in a control without persistent retrieval by attaching a zero-KV parallel branch at each $l\in\mathcal L_{\mathrm{RMA}}$ consisting of:
 \begin{itemize}
 \item an RMSNorm of size $D=2{,}560$,
 \item a bias-free SwiGLU branch with hidden width $D_{\mathrm{side}}=\lfloor (P_l-D)/(3D)\rfloor=6{,}059$ ($3DD_{\mathrm{side}}=46{,}533{,}120$ parameters, down-projection zero-initialized so the layer matches the pretrained SWA residual at step~0), and
 \item an inert zero-multiplied residual vector of length $r_l=(P_l-D)\bmod(3D)=3{,}104$ so that $D+3DD_{\mathrm{side}}+r_l = 46{,}538{,}784 = P_l$ exactly per layer ($372{,}310{,}272$ across all 8 layers).
 \end{itemize}
-This enables exact integer parameter parity across the three-way confounding baselines (\texttt{source\_full\_attention}, \texttt{gdn\_swa\_no\_rma}, \texttt{gdn\_swa\_param\_matched}, and \texttt{gdn\_swa\_rma}).
+The \texttt{gdn\_swa\_param\_matched} sidecar matches the nominal
+parameter count of \texttt{edgerock\_full}. Its $24{,}832$ inert
+parameters contribute no functional capacity. Neither
+\texttt{source\_full\_attention} nor \texttt{gdn\_swa\_no\_rma}
+is constrained to this count. The builders do not establish
+equal compute, optimization dynamics, or downstream performance.
 
 \subsection{Mathematical Specifications of the Four Backward-Compatible RMA Extensions}
 
-All four extensions default to disabled in \texttt{EdgeRockConfig}, preserve full compatibility with upstream EdgeRock-4B safetensors and the 9-field \texttt{IndependentMemoryState} tuple, and leave all eight frozen Hopper optimization files unmodified.
+The extensions are optional and disabled by default. The nine core memory fields are unchanged. Extensions with additional state require that state to be carried across resumptions.
 
 \paragraph{1. Capacity-aware null logit in PyTorch and 4-split Hopper Triton Flash-decoding.}
 For group $g$'s valid anchor occupancy $n_g=\sum_{j=1}^{K}\mathbb I[\mathrm{pos}_{g,j}\ge 0]$, we replace $\ell_0=0$ with
 \begin{equation}
-\ell_{0,h}(n_g) = \mathbb I[n_g>0]\bigl(\log n_g + b_h^{\mathrm{null}}\bigr),
-\label{eq:cap-null}
+ \ell_{0,h}(n)=
+ \begin{cases}0,&n=0,\\ \log n+b_h^{\rm null},&n>0.\end{cases}
+ \label{eq:cap-null}
 \end{equation}
-where $b_h^{\mathrm{null}}\in\mathbb R$ is a learnable per-head bias initialized to $0$. Under uniform zero anchor logits ($\ell_{ti,h}=0$), the null-slot probability simplifies to $\alpha_{0,h}=\frac{n_g e^{b_h^{\mathrm{null}}}}{n_g e^{b_h^{\mathrm{null}}}+n_g}=\sigma(b_h^{\mathrm{null}})$, invariant to $n_g\in\{1,\ldots,K\}$. In the Hopper Triton 4-split decode kernel (\texttt{\_read\_reduce} in \texttt{runtime/model/independent\_memory.py}), given per-split log-sum-exp maxima $m_s$ and denominators $d_s$ ($s\in\{0,1,2,3\}$), we stabilize reduction via
+For $n=0$ the null mass is one. For $n>0$, writing
+$A_n=n^{-1}\sum_i e^{\ell_i}$ gives
+$\alpha_0=(1+n A_n)^{-1}$ for a fixed zero null logit and
+$\alpha_0=\sigma(b_h^{\rm null}-\log A_n)$ for the adjusted logit.
+The fixed-null value $1/1025$ assumes $n=1024$ and $A_n=1$.
+Opposing value components may cancel, and the gate may suppress the read. The bias is initialized to zero. In the four-split decode reduction, $m_s$ and $d_s$ are the attention maximum and shifted exponential sum for split $s$. We compute
 \begin{equation}
 m^* = \max\!\bigl(\ell_{0,h}(n_g),\,\max_s m_s\bigr),\qquad
 \mathrm{den} = e^{\ell_{0,h}(n_g)-m^*} + \sum_{s=0}^{3} d_s e^{m_s-m^*},

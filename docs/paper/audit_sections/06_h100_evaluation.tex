@@ -9,7 +9,7 @@ While Ji et al.~\cite{ji2026edgerock} report historical pre-release Hopper 80GB 
 Table~\ref{tab:h100-main} and Figure~\ref{fig:h100-workloads}b summarize our independent H100 SXM qualification under the released \texttt{bf16\_non\_anchor} + deterministic grouped \texttt{EFFICIENT\_ATTENTION} physical-ring runtime (\texttt{fast} profile, independent prompts \texttt{k=1}):
 \begin{itemize}
 \item \textbf{Throughput and separate digest checks for $B=1$ and $B=512$ runs:} Across three fresh processes on $4\mathrm{K}+2\mathrm{K}$, $B=1$ achieves median \textbf{205.040 output tok/s} (trials $201.871 / 205.864 / 205.040$; median decode $207.411\,\mathrm{tok/s}$) at $14.270\,\mathrm{GiB}$ allocated ($14.438\,\mathrm{GiB}$ reserved), and $B=512$ achieves median \textbf{8,026.025 output tok/s} (trials $8029.830 / 8022.867 / 8026.025$; $12{,}218.44\,\mathrm{tok/s}$ decode on median run) at $63.578\,\mathrm{GiB}$ allocated ($66.230\,\mathrm{GiB}$ reserved) with $5{,}317{,}853{,}184\,\mathrm{B}$ ($4.95\,\mathrm{GiB}$) shared packed BF16 weights ($216$ bitwise checks). Independent 2-process runs produce identical output token SHA-256 digests at both $B=1$ ($4\mathrm{K}+512$) and $B=512$ ($1024+256$, $131{,}072$ output tokens).
-\item \textbf{Constant memory at $128\mathrm{K}$ prefill and $B=32$ dynamic refill:} A $B=1$, $128\mathrm{K}+4\mathrm{K}$ run peaks at \textbf{16.000\,GiB} allocated ($16.529\,\mathrm{GiB}$ reserved)—only $+1.73\,\mathrm{GiB}$ above $4\mathrm{K}$ prefill—sustaining $208.540$ decode tok/s ($\mathrm{TTFT}=2.997\,\mathrm{s}$, $180.970$ output tok/s). Dynamic slot refill at $B=32$ ($64$ logical requests, $32$ refilled) sustains $1{,}548.28$ decode tok/s at $18.314\,\mathrm{GiB}$ allocated ($18.889\,\mathrm{GiB}$ reserved).
+\item \textbf{Peak allocation at $128\mathrm{K}$ prefill and $B=32$ dynamic refill:} A $B=1$, $128\mathrm{K}+4\mathrm{K}$ run peaks at \textbf{16.000\,GiB} allocated ($16.529\,\mathrm{GiB}$ reserved)—only $+1.73\,\mathrm{GiB}$ above $4\mathrm{K}$ prefill—sustaining $208.540$ decode tok/s ($\mathrm{TTFT}=2.997\,\mathrm{s}$, $180.970$ output tok/s). Dynamic slot refill at $B=32$ ($64$ logical requests, $32$ refilled) sustains $1{,}548.28$ decode tok/s at $18.314\,\mathrm{GiB}$ allocated ($18.889\,\mathrm{GiB}$ reserved).
 \end{itemize}
 
 \begin{table}[!htbp]
@@ -28,7 +28,7 @@ Experiment / Workload & Output TPS & Decode TPS & Alloc.\ (GiB) & Res.\ (GiB) & 
 \midrule
 $B=1$, 4K+2K (3 procs, \texttt{k=1}) & 205.040 & 207.411 & 14.270 & 14.438 & Separate $4096+512$ digest check\\
 $B=512$, 4K+2K (3 procs, \texttt{k=1}) & 8,026.025 & 12,218.44 & 63.578 & 66.230 & $4.95\,\mathrm{GiB}$ shared weights (216 checks); separate digest check\\
-$B=1$, 128K+4K (1 run, \texttt{k=1}) & 180.970 & 208.540 & 16.000 & 16.529 & $\mathrm{TTFT}=2.997\,\mathrm{s}$; $O(1)$ memory confirmed\\
+$B=1$, 128K+4K (1 run, \texttt{k=1}) & 180.970 & 208.540 & 16.000 & 16.529 & $\mathrm{TTFT}=2.997\,\mathrm{s}$; one measured peak\\
 $B=32$ refill (64 req, 512 cap) & 1,098.30 & 1,548.28 & 18.314 & 18.889 & $32$ refilled attempts, $64$ committed groups\\
 \midrule
 \texttt{fixed\_shared} ($B=8$, \texttt{k=8}) & 1,139.00 & 1,167.00 & 14.40 & 14.59 & 1 prompt (2,048 prefill), 4,096 gen, 0 refilled\\
@@ -57,13 +57,24 @@ To test how synthetic fixed-length benchmarks generalize to realistic serving tr
 \begin{figure}[!tbp]
 \centering
 \includegraphics[width=\linewidth]{fig4_serving_protocols_h100.pdf}
-\caption{\textbf{Independent H100 SXM serving protocol measurements.} \textbf{(a)} Full-hybrid prefix snapshot caching cuts HTTP/SSE latency on a $1{,}632$-token prompt by $1.26\times$ ($6.104\,\mathrm{s}\to 4.844\,\mathrm{s}$; SSE $4.454\,\mathrm{s}$). \textbf{(b)} Transactional $n$-gram speculative decoding (\texttt{draft\_k=3}) wall-time decomposition ($9.471\,\mathrm{s}$) vs.\ ordinary baseline ($7.142\,\mathrm{s}$), empirically validating Equation~\ref{eq:speculative-speedup}.}
+\caption{Archived single-request H100 measurements. (a) One cold and one warm HTTP request, followed by a separate SSE observation. (b) Generation times include prefill. The two output lengths differ, so the bars do not estimate matched-length acceleration.}
 \label{fig:h100-serving}
 \end{figure}
 
 \begin{itemize}
 \item \textbf{Prefix snapshot cache:} Across 4 growing turns ($B=1$), our \texttt{PrefixSnapshotCache} achieves $3/3$ cache hits ($15.51\,\mathrm{GiB}$ peak allocated) with verbatim answer parity. Over HTTP/SSE on a $1{,}632$-token prompt ($145$ completion tokens; Figure~\ref{fig:h100-serving}a), warm snapshot hit reduces end-to-end latency from $6.1043\,\mathrm{s}$ to $4.8438\,\mathrm{s}$ (\textbf{1.26$\times$ speedup}; SSE stream $4.4543\,\mathrm{s}$ with complete \texttt{[DONE]} and identical \texttt{391} reply).
-\item \textbf{Transactional $n$-gram speculative decoding:} On \texttt{Compute 17 * 23.} with \texttt{draft\_k=3} and matched baseline measurement (Figure~\ref{fig:h100-serving}b), our transactional decoder emits exact \texttt{\textbackslash boxed\{391\}} with $34.04\%$ acceptance ($32/94$ evaluated draft tokens), $1.48$ mean emitted tokens/step, $5$ fast commits, $223{,}398{,}300\,\mathrm{B}$ ($213.0\,\mathrm{MiB}$) managed workspace, $327{,}380{,}992\,\mathrm{B}$ ($312.2\,\mathrm{MiB}$) CUDA peak increment, and $13.83\,\mathrm{GiB}$ peak allocated. Crucially, speculative generation takes $9.471\,\mathrm{s}$ ($99$ tokens: $4.938\,\mathrm{s}$ target verify $+ 2.855\,\mathrm{s}$ rollback replay $+ 0.777\,\mathrm{s}$ prefill $+ 0.899\,\mathrm{s}$ draft/snapshot/accept) versus $7.142\,\mathrm{s}$ ordinary baseline ($189$ tokens; $0.0374\,\mathrm{s}/\mathrm{tok}$), yielding per-step LHS $0.130\,\mathrm{s} >$ RHS $0.055\,\mathrm{s}$ (\texttt{net\_speedup\_achieved = null}). This negative result empirically confirms Equation~\ref{eq:speculative-speedup}: without shipped RMA-adapted MTP weights or high-repetition outputs, full-hybrid rollback replay dominates $n$-gram gains.
+\item \textbf{Transactional speculation.} Generation took
+$9.471$ s for 99 tokens with speculation and $7.142$ s for
+189 tokens with ordinary decoding. Including prefill, these
+observations correspond to $95.67$ and $37.79$ ms per emitted token.
+Decode-only costs were $87.81$ and $37.40$ ms per emitted token.
+Of 201 proposals, 94 were evaluated and 32 accepted
+($34.04\%$ of evaluated tokens, $15.92\%$ of proposals).
+Verification took $4.938$ s and state commit/replay $2.855$ s.
+Over 67 steps, the two sides of Eq.~\ref{eq:speculative-speedup}
+were $129.75$ and $55.27$ ms per step. Unequal lengths leave
+\texttt{net\_speedup\_achieved} unset, so this run establishes
+no matched-length latency ratio.
 \item \textbf{Four-suite evaluation smoke checks and engineering fixes:} All four evaluation pipelines pass with \texttt{COMPLETE} status and cluster-bootstrap intervals on H100 SXM: \texttt{stress} $16/16$ (all 7 tracks $1.0$, \texttt{hallucination\_rate} $=0.0$), \texttt{text} $12/12$ (\texttt{IFEval} $1.0$, \texttt{LiveCodeBenchV6} $1.0$, \texttt{AIME2025} $0.5$), \texttt{memory} $2/2$ (\texttt{exact\_match} $0.75$), and \texttt{vision} $4/4$ (\texttt{chartqa} $1.0$, \texttt{ai2d} $0.5$). Our audit also caught two practical host constraints: (i) \texttt{Qwen3VLVideoProcessor} hard-imports matching \texttt{torchvision} (\texttt{0.23.0+cu128}) during \texttt{--suite vision}, and (ii) fixed 56-worker verifier pools oversubscribed 16-vCPU hosts, which we fixed via adaptive \texttt{verifier\_worker\_counts(suite, cpu\_workers)} (skipping verifier pools for \texttt{vision}/\texttt{memory}).
 \end{itemize}
 

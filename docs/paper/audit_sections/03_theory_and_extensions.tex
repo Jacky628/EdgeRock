@@ -17,14 +17,14 @@ Under fixed write-time scores $a_{t,g}$ and earlier-position tie-breaking, $(A,B
 \begin{proof}[Proof sketch]
 Under the strict total order $\succ$ induced by $(a_{t,g},-t)$, any item discarded from $A$ in $\operatorname{TopK}(A;K)$ is strictly dominated by at least $K$ items in $A$, hence by at least $K$ items in $A\cup B$. Therefore $\operatorname{TopK}(\operatorname{TopK}(A;K)\cup B;K)=\operatorname{TopK}(A\cup B;K)$, giving associativity and Equation~\ref{eq:history-topk} by induction.
 \end{proof}
-Associativity guarantees equivalence between chunked streaming prefill and token-by-token decoding, and enables $O(\log B)$-depth parallel prefix scans (\texttt{exclusive\_prefix\_topk}) that skip writer KV materialization for discarded positions.
+For identical candidates with immutable scores and a common total order, regrouping merges preserves the selected records. The parallel prefix scan has logarithmic merge depth in the number of blocks. This selection result alone gives no guarantee of bitwise equality of neural activations or of invariance under history-dependent rescoring.
 
 \begin{proposition}[Monotone Non-Decreasing Commit Threshold]
 \label{prop:threshold-monotonicity}
 Once group $g$'s bank fills ($b\ge K/C=4$), let $\tau_{b,g}=\min_{(k,v,a,t)\in\mathcal M_{b,g}} a$. Under static scores, $\tau_{b+1,g}\ge \tau_{b,g}$ for all $b\ge K/C$.
 \end{proposition}
 \begin{remark}[Boundary of monotonicity]
-Proposition~\ref{prop:threshold-monotonicity} proves \emph{non-strict} monotonicity rather than inevitable late-context freezeout: non-stationary neural scores $a_{t,g}$ can rise above $\tau_{b,g}$ on novel segments (unlike i.i.d.\ draws whose admission rate decays as $K/t$). However, bursts of high-salience distractors can irreversibly inflate $\tau_{b,g}$ and crowd out quieter premises.
+Proposition~\ref{prop:threshold-monotonicity} proves \emph{non-strict} monotonicity rather than inevitable late-context freezeout: non-stationary neural scores $a_{t,g}$ can rise above $\tau_{b,g}$ on novel segments (unlike i.i.d.\ continuous draws, where the $t$th arrival has probability $\min(1,K/t)$ of entering the running top-$K$ by exchangeability, using one-based indices). However, bursts of high-salience distractors can irreversibly inflate $\tau_{b,g}$ and crowd out quieter premises.
 \end{remark}
 
 \begin{proposition}[Full-Bank Null-Slot Mass Dilution]
@@ -34,10 +34,10 @@ With fixed $\ell_0=0$ and $n=|\mathcal I_{b,g(h)}|\ge 1$ committed anchors, $\al
 c \le \log\frac{1-p}{pn},
 \label{eq:null-bound}
 \end{equation}
-yielding $c\le -6.931$ for $p=0.5$ and $c\le -9.129$ for $p=0.9$ at $n=1{,}024$.
+yielding thresholds $-\log(1024)\approx-6.9315$ and $-\log(9216)\approx-9.1287$ for $p=0.5$ and $0.9$ at $n=1024$, respectively.
 \end{proposition}
 \begin{remark}[Dilution vs.\ residual pollution]
-Small $\alpha_{0,t,h}$ proves that $\ell_0=0$ alone cannot maintain abstention mass as $n$ grows, yet does not guarantee residual corruption because orthogonal values may cancel and the external gate $g_{t,h}$ in Equation~\ref{eq:committed-read} can independently suppress $\|g_{t,h}e_{t,h}\|_2$. Evaluating abstention therefore requires jointly logging $\alpha_{0,t,h}$, post-gate norm, and unanswerable hallucination rates.
+For fixed $c$, the null mass vanishes as occupancy grows. If all anchor logits instead equal $-\log n$, the mass remains $1/2$. A small null weight need not imply a large residual contribution: opposing values may cancel and the signed gate may suppress the read. Evaluating actual abstention requires separate behavioral measurements.
 \end{remark}
 
 \subsection{Discrete Top-\texorpdfstring{$K$}{K} Gradient Blocking and Post-Hoc Utility Ranking}
@@ -45,10 +45,10 @@ Small $\alpha_{0,t,h}$ proves that $\ell_0=0$ alone cannot maintain abstention m
 
 \begin{theorem}[Discrete Top-$K$ Gradient Blocking]
 \label{thm:grad-blocking}
-Under the baseline forward pass (Equations~\ref{eq:commit-update}--\ref{eq:committed-read}), admission scores $a_{t,g}$ affect downstream hidden states solely through the discrete selected index set $\mathcal I_{b,g}$ and do not multiply attention logits or value vectors. Consequently, on any open neighborhood away from measure-zero score ties, $\partial e_{t,h}/\partial a_{\tau,g}=\mathbf 0$ and standard language-modeling backpropagation satisfies $\nabla_{\theta_{\mathrm{adm}}}\mathcal L_{\mathrm{LM}}=\mathbf 0$.
+Under the baseline forward pass (Equations~\ref{eq:commit-update}--\ref{eq:committed-read}), admission scores $a_{t,g}$ affect downstream hidden states solely through the discrete selected index set $\mathcal I_{b,g}$ and do not multiply attention logits or value vectors. Consequently, when the selected indices are locally constant and the scorer parameters have no other path to the loss, $\partial e_{t,h}/\partial a_{\tau,g}=\mathbf 0$ and standard language-modeling backpropagation satisfies $\nabla_{\theta_{\mathrm{adm}}}\mathcal L_{\mathrm{LM}}=\mathbf 0$.
 \end{theorem}
 
-Theorem~\ref{thm:grad-blocking} exposes the primary reproducibility gap in Ji et al.~\cite{ji2026edgerock}: while detaching scorer input ($u_t^{\mathrm{adm}}=\operatorname{sg}(u_t)$) prevents auxiliary loss from distorting backbone representations, training $\theta_{\mathrm{adm}}=(W_{a,1},W_{a,2})$ strictly requires an explicit differentiable admission objective attached to raw un-detached scores. We formulate a block-local pairwise margin-ranking loss~\cite{ranknet}:
+A hard index selection supplies no pathwise learning signal to an isolated scorer. Ties can occur at initialization or in finite precision. Detaching the scorer input limits gradients into the backbone. One way to train the scorer is to attach a weighted pairwise loss to its raw scores~\cite{ranknet}:
 \begin{align}
 \mathcal L_{\mathrm{total}} &= \mathcal L_{\mathrm{LM}} + \lambda_{\mathrm{rank}}\frac{1}{|\mathcal L_{\mathrm{RMA}}|}\sum_{l\in\mathcal L_{\mathrm{RMA}}}\mathcal L_{\mathrm{rank}}^{(l)}, \nonumber\\
 \mathcal L_{\mathrm{rank}}^{(l)} &= \frac{1}{|\mathcal P_l|}\sum_{b,g}\sum_{(i,j)\in\mathcal P_{l,b,g}}
@@ -72,9 +72,9 @@ On a 4-layer CPU synthetic binding benchmark ($C=4,K=4$, 25 AdamW steps, seed 42
 
 To address Propositions~\ref{prop:threshold-monotonicity}--\ref{prop:null-dilution} while preserving EdgeRock-4B checkpoint compatibility, frozen optimization hashes, and the 9-field \texttt{IndependentMemoryState} schema (with all flags disabled by default), we implement four modular extensions (complete equations in Appendix~\ref{app:theory-training}):
 \begin{enumerate}
-\item \textbf{Capacity-aware learnable null logit (PyTorch + 4-split Triton Flash-decoding):} Replacing $\ell_0=0$ with $\ell_{0,h}(n_g)=\mathbb I[n_g>0](\log n_g + b_h^{\mathrm{null}})$ stabilizes uniform zero-logit abstention mass at $\alpha_{0,h}=\sigma(b_h^{\mathrm{null}})$ independently of $n_g$ (Figure~\ref{fig:scorer-null}b). We extend both indexed prefill (\texttt{\_indexed\_forward}) and 4-split decode reduction (\texttt{\_read\_reduce}) in Hopper Triton kernels. On H100 SXM, Triton-vs-Torch BF16 maximum absolute error is $0.0156$ (prefill) and $0.0312$ (decode).
+\item \textbf{Occupancy-adjusted null logit.} For $n_g>0$ we set $\ell_{0,h}=\log n_g+b_h^{\mathrm{null}}$, with a separate empty-bank branch (Appendix~\ref{app:theory-training}). For zero anchor logits the null probability is $\sigma(b_h^{\mathrm{null}})$. The archived H100 comparison reports maximum absolute BF16 discrepancies of $0.0156$ for indexed prefill and $0.0312$ for four-split decode.
 \item \textbf{Quota, age-bias, causal EMA feedback, and block-end admission:} We provide (i) an associative static split $K=K_{\mathrm{long}}+K_{\mathrm{recent}}$ with position deduplication and bidirectional backfill; (ii) prefix-scan-invariant linear age bias $\tilde a_t=a_t+\lambda_{\mathrm{age}}t$ (where query step $t$ cancels in pairwise comparisons); (iii) blockwise causal EMA read-feedback rescoring stored outside the 9 dataclass fields; and (iv) block-end contextualized admission over completed blocks only (zero cross-block leakage).
 \item \textbf{Iso-$72\,\mathrm{MiB}$ heterogeneous layer schedules:} Shifting $\Delta=512$ slots between early ($\{3,7,11,15\}$) and late ($\{19,23,27,31\}$) RMA layers maintains $\sum_l W_l=\sum_l K_l=8{,}192$ ($72.00\,\mathrm{MiB}$ Tier-1 KV); we also add serving-layer validation ensuring uniform $W_l$ for external vLLM/SGLang page tables while allowing heterogeneous $K_l$.
 \item \textbf{Conditional two-hop retrieval:} For relational chaining over already-retained anchors, an optional rank-$256$ bottleneck updates the \emph{unrotated} query $\bar q_{t,h}^{(2)}=\operatorname{RMS}_{\gamma_{Q2}}(\bar q_{t,h}+\eta_h\Delta\bar q_{t,h}(r_t^{(1)}))$, re-applies $R(\mathbf p_t)$ to read $r_t^{(2)}$ from the same $\mathcal M_{b(t)}$, and outputs $r_t=r_t^{(1)}+\gamma_h r_t^{(2)}$ ($\gamma_h=0$ at init) while committing candidates exactly once per token (verified \texttt{total == 517} on H100 SXM).
 \end{enumerate}
-All four extensions pass reduced-scale causality/equivalence tests and H100 SXM Triton parity checks (including $0.00000$ CUDA packed diff for the \texttt{identity} writer); full 4B retraining to measure downstream quality deltas remains future work.
+These are implementation checks. We have no full-scale retraining results for the extensions.

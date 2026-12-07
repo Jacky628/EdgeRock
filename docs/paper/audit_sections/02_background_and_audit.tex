@@ -50,7 +50,12 @@ Our first contribution is a deterministic programmatic audit (\texttt{run.py aud
 
 \begin{enumerate}
 \item \textbf{Exact RMA parameter overhead ($+372{,}310{,}272$ parameters).} Summing independent $Q,K,V,O$ projections ($209{,}715{,}200$), residual SwiGLU writers ($157{,}286{,}400$), causal admission scorers ($5{,}251{,}072$), and norms/signed gates ($57{,}600$) across all eight hybrid layers yields exactly $46{,}538{,}784$ parameters/layer and $372{,}310{,}272$ total parameters (Table~\ref{tab:audit-summary})—representing $+8.85\%$ parameter capacity over the $4.21\mathrm{B}$ base decoder that must be controlled in architectural ablations (Section~\ref{sec:capability-diagnostics}).
-\item \textbf{Four-tier memory disambiguation and precision-contract reconciliation.} Original documentation conflated architectural KV upper bounds with decode payloads and carried a legacy table citing FP32 GDN states at $B=1$ and FP16 at $B>1$, whereas inspecting \texttt{inference\_kernels.py} proves the released CUDA runtime enforces BF16 recurrent storage (\texttt{bf16\_non\_anchor}) across \emph{all} batch sizes while keeping updates in FP32. We formalize four nested memory tiers (exact byte ledger in Appendix~\ref{app:serving-ledger}):
+\item \textbf{Memory accounting and precision.} For fixed layer shapes, capacities and batch size, persistent
+history is bounded independently of sequence length.
+The configured KV capacity and active decode payload are alternative
+accounting conventions. The audited optimized CUDA profile selects
+BF16 recurrent storage. Other storage modes exist. Peak allocation
+includes additional buffers and may vary with prefill length. The architecture fixes the shapes at a given batch size. The optimized path sets \texttt{bf16\_non\_anchor} and accumulates updates in FP32. We use four accounting conventions (Appendix~\ref{app:serving-ledger}):
   \textbf{Tier 1} ($72.00\,\mathrm{MiB}$, $75{,}497{,}472\,\mathrm{B}$): configured attention-KV upper bound ($8\times(W+K+C)\times 4\,\mathrm{KiB}$; $99.1\%$ below $8\,\mathrm{GiB}$ full attention at $256\mathrm{K}$);
   \textbf{Tier 2} ($71.97\,\mathrm{MiB}$, $75{,}464{,}704\,\mathrm{B}$ pure KV): active decode-step attention payload ($W-1=1{,}023$ cached local ring slots + $1{,}024$ committed + $256$ pending);
   \textbf{Tier 3} ($97.76\,\mathrm{MiB}$, $102{,}506{,}680\,\mathrm{B}$ under 16-bit GDN; $121.76\,\mathrm{MiB}$ under FP32 GDN in portable/vLLM/SGLang paths): complete persistent history including $24.00\,\mathrm{MiB}$ GDN recurrent matrices, $1.50\,\mathrm{MiB}$ \texttt{conv1d} states, and $0.29\,\mathrm{MiB}$ selection metadata;
@@ -70,7 +75,7 @@ Memory / checkpoint audit item & Audited value & \multicolumn{2}{l}{Added RMA pa
 Tier-1 configured attention KV ($W+K+C$) & 72.00\,MiB & \multicolumn{2}{l}{Independent $Q,K,V,O$ projections} & 209,715,200\\
 Tier-2 decode KV payload ($W-1+K+C$) & 71.97\,MiB & \multicolumn{2}{l}{Residual SwiGLU writer ($D_{\mathrm{w}}=2{,}560$)} & 157,286,400\\
 Tier-3 full history (16-bit / FP32 GDN) & 97.76 / 121.76\,MiB & \multicolumn{2}{l}{Causal scorer ($2560\!\to\!256\!\to\!4$)} & 5,251,072\\
-CUDA GDN storage (all $B$) / updates & BF16 / FP32 & \multicolumn{2}{l}{RMSNorms ($24{,}576$) + signed gate ($33{,}024$)} & 57,600\\
+Fast CUDA GDN storage / updates & BF16 / FP32 & \multicolumn{2}{l}{RMSNorms ($24{,}576$) + signed gate ($33{,}024$)} & 57,600\\
 \cmidrule(r){1-2}\cmidrule(l){3-5}
 \texttt{mtp\_num\_hidden\_layers} / shipped weights & \texttt{1} / \textbf{0 (absent)} & \multicolumn{2}{l}{\textbf{Total added RMA parameters}} & \textbf{372,310,272}\\
 \bottomrule

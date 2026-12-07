@@ -9,7 +9,7 @@ In EdgeRock-4B ($8$ RMA layers, $G=4$ KV groups, $d=256$, BF16 $=2\,\mathrm{B}$)
 \begin{table}[!htbp]
 \centering\footnotesize
 \setlength{\tabcolsep}{4.5pt}
-\caption{Audited Tier-3 persistent history ledger per sequence in the released 16-bit recurrent-state CUDA runtime ($1\,\mathrm{MiB}=2^{20}\,\mathrm{B}$). All native CUDA batch sizes store GDN matrices in BF16 (\texttt{bf16\_non\_anchor}, $24.00\,\mathrm{MiB}$) with FP32 updates.}
+\caption{Audited Tier-3 persistent history ledger per sequence in the released 16-bit recurrent-state CUDA runtime ($1\,\mathrm{MiB}=2^{20}\,\mathrm{B}$). The audited optimized CUDA configurations store GDN matrices in BF16 (\texttt{bf16\_non\_anchor}, $24.00\,\mathrm{MiB}$) with FP32 updates.}
 \label{tab:state-budget}
 \begin{tabularx}{\linewidth}{@{}Ylrrr@{}}
 \toprule
@@ -87,7 +87,7 @@ Progress \& RoPE state & Cumulative valid token count \texttt{total}, next 1D/3D
 \label{alg:speculative-decode}
 \small
 \begin{algorithmic}[1]
-\Require Target model $F_\theta$, proposer $Q_\phi$, confirmed hybrid cache $\mathcal H_t$, last logits $\ell_t$, next position $\mathbf p_{t}$, draft budget $K_{\mathrm{draft}}$, PRNG $\mathcal G$
+\Require Target model $F_\theta$, proposer $Q_\phi$, confirmed hybrid cache $\mathcal H_t$, last logits $\ell_t$, next position $\mathbf p_{t}$, draft budget $K_{\mathrm{draft}}$, PRNG $\mathcal G$ \Comment{Cap the draft by the remaining output budget}
 \State $\mathcal S_t\gets\mathrm{SnapshotHybridCache}(\mathcal H_t,\ell_t,\mathbf p_t)$ \Comment{Elides $8\,\mathrm{MiB}$ pending RMA KV if $t\equiv 0\pmod C$}
 \State $\mathcal H_{\mathrm{ver}}\gets\mathrm{RestoreHybridCache}(\mathcal S_t)$
 \State $(\hat y_{1:K_{\mathrm{draft}}}, q_{1:K_{\mathrm{draft}}})\gets Q_\phi.\mathrm{Propose}(y_{<t}, K_{\mathrm{draft}}, \mathcal G)$
@@ -105,12 +105,17 @@ Progress \& RoPE state & Cumulative valid token count \texttt{total}, next 1D/3D
 \If{$\mathrm{all\_acc}$ and remaining token budget $>K_{\mathrm{draft}}$}
   \State Sample bonus token $y^{\mathrm{bonus}}\sim p_{K_{\mathrm{draft}}+1}(\ell^{\mathrm{ver}}_{K_{\mathrm{draft}}};\mathcal G)$ and append to $E$
 \EndIf
-\If{$\mathrm{all\_acc}$ and no EOS/stop truncation}
-  \State $\mathcal H_{t+|E|}\gets \mathcal H_{\mathrm{ver}}$;\quad Advance $\mathcal H_{t+|E|}$ by $y^{\mathrm{bonus}}$ if $|E|=K_{\mathrm{draft}}+1$ \Comment{Fast-commit path}
+\State Truncate $E$ at the first stop event, including its triggering token
+\State $r\gets |E|-\mathbf{1}\{\text{last token triggers EOS or a stop condition}\}$
+\If{$\mathrm{all\_acc}$ and no stop event}
+  \State $(\mathcal H,\ell)\gets(\mathcal H_{\rm ver},\ell^{\rm ver}_{K_{\rm draft}})$
+  \If{$r>K_{\rm draft}$}
+    \State Advance $(\mathcal H,\ell)$ with the bonus token
+  \EndIf
 \Else
-  \State $\mathcal H_{\mathrm{cur}}\gets\mathrm{RestoreHybridCache}(\mathcal S_t)$ \Comment{Exact rollback of GDN, SWA ring, and RMA commits}
-  \State Replay $E[1:|E|-1]$ (and $E[|E|]$ if non-terminal) step-by-step on $\mathcal H_{\mathrm{cur}}$ to obtain $\mathcal H_{t+|E|},\ell_{t+|E|}$
+  \State Restore $(\mathcal H,\ell)$ from $\mathcal S_t$
+  \State Advance $(\mathcal H,\ell)$ through the first $r$ tokens of $E$ in order
 \EndIf
-\State \Return $E, \mathcal H_{t+|E|}, \ell_{t+|E|}, \mathbf p_t+|E|$
+\State \Return $E,\mathcal H,\ell,\mathbf p_t+r$
 \end{algorithmic}
 \end{algorithm}
