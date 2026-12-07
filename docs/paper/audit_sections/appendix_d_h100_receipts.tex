@@ -75,7 +75,7 @@ EdgeRock-4B, RMA on vs.\ off at inference:
 $964/1{,}024$ ($94.1\%$) vs.\ $4/1{,}024$ ($0.4\%$) correct queries &
 All four answers correct in $205/256$ vs.\ $0/256$ contexts.
 This tests dependence on the eight RMA modules in the adapted checkpoint.\\
-Historical Hopper sweep & $12{,}124$ vs.\ $1{,}889$ output tok/s ($6.42\times$, $32\mathrm{K}+32\mathrm{K}$, $B=512$ vs.\ $64$, \texttt{k=8}) & Contextualized by our $3.39\times$ between-workload workload audit (Section~\ref{sec:h100-workloads})\\
+Historical Hopper sweep & $12{,}124$ vs.\ $1{,}889$ output tok/s ($6.42\times$, $32\mathrm{K}+32\mathrm{K}$, $B=512$ vs.\ $64$, \texttt{k=8}) & Contextualized by our $3.39\times$ comparison across workloads (Section~\ref{sec:h100-workloads})\\
 Upstream H800 qual.\ (\texttt{2026-10-18}) & $B=1$: $210.726$ output tok/s ($14.270\,\mathrm{GiB}$); $B=512$: $8{,}217.190$ ($63.548\,\mathrm{GiB}$) & Compared with a separate run on H100 SXM ($205.040$ / $8{,}026.025$ output tok/s, Section~\ref{sec:h100-qual})\\
 \bottomrule
 \end{tabularx}
