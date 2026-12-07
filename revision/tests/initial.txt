@@ -1,0 +1,6 @@
+=========================== short test summary info ============================
+FAILED tests/test_memory_remediation.py::test_pack_writer_matches_unpacked_logits[swiglu]
+FAILED tests/test_memory_remediation.py::test_pack_writer_matches_unpacked_logits[identity]
+FAILED tests/test_memory_remediation.py::test_pack_writer_matches_unpacked_logits[shared_swa_kv]
+FAILED tests/test_reaudit_evaluation.py::test_score_cli_intervals[text-AIME2024]
+4 failed, 110 passed, 1 warning in 110.97s (0:01:50)

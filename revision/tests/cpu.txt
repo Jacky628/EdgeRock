@@ -1,0 +1,44 @@
+.......3 first max_logit_abs_error 7.450580596923828e-08
+.4 first max_logit_abs_error 1.043081283569336e-07
+.5 first max_logit_abs_error 1.1920928955078125e-07
+.7 first max_logit_abs_error 8.940696716308594e-08
+.3 last max_logit_abs_error 7.82310962677002e-08
+.4 last max_logit_abs_error 1.4901161193847656e-07
+.5 last max_logit_abs_error 1.1920928955078125e-07
+.7 last max_logit_abs_error 1.1920928955078125e-07
+.3 bonus max_logit_abs_error 8.195638656616211e-08
+.4 bonus max_logit_abs_error 1.1920928955078125e-07
+.5 bonus max_logit_abs_error 1.7881393432617188e-07
+.7 bonus max_logit_abs_error 1.1920928955078125e-07
+.3 eos max_logit_abs_error 0.0
+.4 eos max_logit_abs_error 0.0
+.5 eos max_logit_abs_error 0.0
+.7 eos max_logit_abs_error 0.0
+.3 stop max_logit_abs_error 0.0
+.4 stop max_logit_abs_error 0.0
+.5 stop max_logit_abs_error 0.0
+.7 stop max_logit_abs_error 0.0
+.3 budget max_logit_abs_error 8.940696716308594e-08
+.4 budget max_logit_abs_error 1.043081283569336e-07
+.5 budget max_logit_abs_error 1.043081283569336e-07
+.7 budget max_logit_abs_error 1.4901161193847656e-07
+.insufficient_evidence []
+admission_failure ['admission_dropped']
+read_gate_closed ['read_gate_closed']
+write_representation_failure ['write_representation_insensitive']
+read_routing_failure ['read_unattended_or_null_dominated']
+reasoning_utilization_failure []
+insufficient_evidence ['admission_dropped', 'read_gate_closed']
+insufficient_evidence ['admission_dropped', 'downstream_projection_insensitive']
+correct ['admission_dropped']
+.
+=============================== warnings summary ===============================
+anyio/pytest_plugin.py:14
+  anyio/pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+32 passed, 1 warning in 18.57s

@@ -1,0 +1,25 @@
+name                                 type              encoding         emb sub uni object ID
+------------------------------------ ----------------- ---------------- --- --- --- ---------
+YSEDUB+NimbusRomNo9L-Medi            Type 1            Custom           yes yes yes    175  0
+EXKMBC+NimbusRomNo9L-Regu            Type 1            Custom           yes yes yes    176  0
+CKRBKV+LMMono9-Regular               Type 1            Custom           yes yes yes    177  0
+QOUQJB+NimbusSanL-Regu               Type 1            Custom           yes yes yes    178  0
+NVWEOP+LMMono8-Regular               Type 1            Custom           yes yes yes    179  0
+LLSBIS+CMMI10                        Type 1            Builtin          yes yes yes    180  0
+PBIQOW+NimbusRomNo9L-ReguItal        Type 1            Custom           yes yes yes    181  0
+SOSTRQ+CMR10                         Type 1            Builtin          yes yes yes    182  0
+YEGLKF+CMSY10                        Type 1            Builtin          yes yes yes    187  0
+IRMZLN+rsfs10                        Type 1            Builtin          yes yes yes    206  0
+FQZXAU+CMEX10                        Type 1            Builtin          yes yes yes    208  0
+TFUDLP+StandardSymL-Slant_167        Type 1            Builtin          yes yes yes    210  0
+LXEDQM+MSBM10                        Type 1            Builtin          yes yes yes    211  0
+KZJIDU+StandardSymL                  Type 1            Builtin          yes yes yes    215  0
+ZPWKWM+LMMono10-Regular              Type 1            Custom           yes yes yes    217  0
+GCWXDV+DejaVuSans-Oblique            CID TrueType      Identity-H       yes yes yes    257  0
+BMQQDV+DejaVuSans                    CID TrueType      Identity-H       yes yes yes    258  0
+BXGEVL+DejaVuSerif                   CID TrueType      Identity-H       yes yes yes    259  0
+BXGEVL+DejaVuSerif                   CID TrueType      Identity-H       yes yes yes    293  0
+BXGEVL+DejaVuSerif                   CID TrueType      Identity-H       yes yes yes    352  0
+ECACOO+DejaVuSerif-Bold              CID TrueType      Identity-H       yes yes yes    360  0
+BXGEVL+DejaVuSerif                   CID TrueType      Identity-H       yes yes yes    361  0
+QVGNUL+LMMonoLt10-Bold               Type 1            Custom           yes yes yes    483  0

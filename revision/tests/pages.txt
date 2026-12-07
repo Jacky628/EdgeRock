@@ -1,0 +1,17 @@
+1 text and RGB match at 72 dpi 629d18c6010c18d68a2429ed179b90cded69052bae68aef0ae0d19d71fafe19c
+2 text and RGB match at 72 dpi 319204db8db72a49fc32d6bdb3a8997036f4023d08a1f5f17bb756d030c22425
+3 text and RGB match at 72 dpi 703c28126b18323a7ff20dc1d1d809f2c3541b7edd756a569fa41ffca8924a54
+4 text and RGB match at 72 dpi 0a9fd6fd4e68c8af65d5d06950073223e786142c535bc7d84007bb69e5787190
+5 text and RGB match at 72 dpi 3ba39a974d7f37de79f840b923f993b9327dfc3bc050df36473cb89a0585dd4d
+6 text and RGB match at 72 dpi 3938f062ad680043beb8ca5104f434f44e358007b22bf31be17e3b00be20d3cf
+7 text and RGB match at 72 dpi 450a05b039c6c56e74c02f28ca646360d7480746cce80b94c11a20d708b08e79
+8 text and RGB match at 72 dpi 153e6304f45d19ec822200eeae07f281bbe1d3da3aa01975c9ff20afdd488a03
+9 text and RGB match at 72 dpi f8e1ac5ee73ce6ac08d643c8ce71d8cf5170b90a76261ff7443d458e74f1e738
+10 text and RGB match at 72 dpi 6e427a08d27b3663ba414b9bc7ec06cd0393f27493bf71a206b64818c35eb4a4
+11 text and RGB match at 72 dpi 06b89cbbb36d8739aea9d2ab5bf02f526da80a5de1270322663b42bccfdc4648
+12 text and RGB match at 72 dpi cf4fe522a7ecf34e7e164ceed1c714b819c494b012d630bb9beea306b9944055
+13 text and RGB match at 72 dpi 490c86ccf631efd22640b47c28ebeebe48f05842b3a9cb3acd3f755d12cfa95b
+14 text and RGB match at 72 dpi f78e9d1d2831c45723f351e78c8007477083ae0839001bf5f2a76c1c7d1abf51
+15 text and RGB match at 72 dpi a4b3ad53e4ca9198a0e46c6e71ca3bfd4a55e5a0c1245c63bd26a58a0c8c47f2
+16 text and RGB match at 72 dpi 65c45f1952abcd3c3bc6126e3622253b73a60bf0e1ef8b5b5e0b55f9ace7c3ed
+17 text and RGB match at 72 dpi 08035a41ae1037fde52e761780d4af255498b24704e24186ce1bb2b3a9672813

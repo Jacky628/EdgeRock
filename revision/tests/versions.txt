@@ -1,0 +1,13 @@
+anyio==4.14.2
+matplotlib==3.10.8
+numpy==2.3.5
+pillow==13.0.0
+pyarrow==23.0.1
+PyMuPDF==1.26.6
+pytest==9.2.0
+safetensors==0.8.0
+scipy==1.17.0
+tokenizers==0.22.2
+torch==2.8.0+cpu
+transformers==5.7.0.dev0
+triton==3.4.0
