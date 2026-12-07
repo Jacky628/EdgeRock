@@ -1,17 +1,17 @@
 \FloatBarrier
-\section{Complete H100 SXM Hardware Receipts and Cited Baseline Summary}
+\section{Archived H100 Measurements and Published Baselines}
 \label{app:h100-receipts}
 
 \subsection{Our Independent H100 SXM Verification Ledger (\texttt{2026-12-02})}
 
-All independent hardware measurements in Sections~\ref{sec:theory} and~\ref{sec:h100} were collected on a single Runpod \texttt{NVIDIA H100 80GB HBM3} ($81{,}559\,\mathrm{MiB}$, SM~9.0, \texttt{US-CA-2}, 16 vCPU / 251 GB RAM) with unquantized BF16 weights, BF16 local/anchor KV, $\mathrm{TP}=1$, and $1\mathrm{K}=1{,}024$ tokens. Native runs used \texttt{PyTorch 2.8.0+cu128}, CUDA~12.8, cuDNN~91002, Triton~3.4.0, \texttt{flash\_attn 2.8.3}, \texttt{causal\_conv1d 1.6.2.post1}, \texttt{tilelang 0.1.9}, and \texttt{fla-core 0.5.1}, with \texttt{runtime/model/inference\_kernels.py} SHA-256 \texttt{5329d864...be90fc2} and all eight frozen Hopper optimization files unmodified. External adapter runs used \texttt{PyTorch 2.13.0+cu130}.
+The archived H100 measurements in Sections~\ref{sec:theory} and~\ref{sec:h100} were collected on a single Runpod \texttt{NVIDIA H100 80GB HBM3} ($81{,}559\,\mathrm{MiB}$, SM~9.0, \texttt{US-CA-2}, 16 vCPU / 251 GB RAM) with unquantized BF16 weights, BF16 local/anchor KV, $\mathrm{TP}=1$, and $1\mathrm{K}=1{,}024$ tokens. Native runs used \texttt{PyTorch 2.8.0+cu128}, CUDA~12.8, cuDNN~91002, Triton~3.4.0, \texttt{flash\_attn 2.8.3}, \texttt{causal\_conv1d 1.6.2.post1}, \texttt{tilelang 0.1.9}, and \texttt{fla-core 0.5.1}, with \texttt{runtime/model/inference\_kernels.py} SHA-256 \texttt{5329d864...be90fc2} for the audited fork. External adapter runs used \texttt{PyTorch 2.13.0+cu130}.
 
-\emph{Timing conventions:} \emph{Decode TPS} divides generated tokens after each request's first output token by decode wall time (excluding prefill). \emph{Output TPS} divides generated output tokens by total generation wall time including prefill (prompt tokens are excluded from the numerator; model load, 256-token warmup, and tokenization are excluded). Table~\ref{tab:h100-ledger-full} records our complete per-trial H100 SXM receipts across Phases~1--6, and Table~\ref{tab:backend-matrix} summarizes precision contracts and verified boundaries across all repository backends.
+\emph{Timing conventions:} For throughput benchmarks, \emph{Decode TPS} divides generated tokens after each request's first output token by decode wall time (excluding prefill). \emph{Output TPS} divides generated output tokens by total generation wall time including prefill (prompt tokens are excluded from the numerator; model load, 256-token warmup, and tokenization are excluded). Table~\ref{tab:h100-ledger-full} records selected H100 observations across Phases~1--6, and Table~\ref{tab:backend-matrix} summarizes precision contracts and verified boundaries across all repository backends.
 
 \begin{table}[!htbp]
 \centering\footnotesize
 \setlength{\tabcolsep}{4pt}
-\caption{Complete independent H100 SXM receipt ledger (\texttt{2026-12-02}, archived across $37$ JSON/log artifacts in our fork).}
+\caption{Selected archived H100 measurements. The speculative timer uses all emitted tokens for its cost comparison. Pipeline counts indicate completed cases.}
 \label{tab:h100-ledger-full}
 \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{.24\linewidth}Y@{}}
 \toprule
@@ -29,9 +29,9 @@ Phase 3 & Triton \& P1--P2 parity & \texttt{capacity\_aware} BF16 max diff: pref
 Phase 4 & Prefix cache (API + HTTP) & 4-turn $B=1$: $3/3$ hits ($15.51\,\mathrm{GiB}$ peak). HTTP/SSE ($1{,}632$ prompt tok, $145$ gen): $6.1043\,\mathrm{s}\to 4.8438\,\mathrm{s}$ ($1.26\times$; SSE $4.4543\,\mathrm{s}$ with \texttt{[DONE]} and identical \texttt{391} answer).\\
 Phase 4 & Speculation ($k=3$) & $9.471$ s / 99 tokens vs.\ $7.142$ s / 189 ordinary tokens. Accepted $32/94$ evaluated ($32/201$ proposed). Decode cost $87.81$ vs.\ $37.40$ ms/token. Five fast commits. Managed workspace $223{,}398{,}300$ B, CUDA peak increment $327{,}380{,}992$ B. Matched-length speedup unset.\\
 \addlinespace[2pt]
-Phase 5 & 4-suite eval smoke & \texttt{stress} $16/16$ (all 7 tracks $1.0$, hallucination $0.0$); \texttt{text} $12/12$ (\texttt{IFEval} $1.0$, \texttt{LCBv6} $1.0$, \texttt{AIME2025} $0.5$); \texttt{memory} $2/2$ ($0.75$); \texttt{vision} $4/4$ (\texttt{chartqa} $1.0$, \texttt{ai2d} $0.5$; required \texttt{torchvision==0.23.0+cu128}).\\
+Phase 5 & Completed / scheduled & \texttt{stress} $16/16$ (all 7 tracks $1.0$, hallucination $0.0$); \texttt{text} $12/12$ (\texttt{IFEval} $1.0$, \texttt{LCBv6} $1.0$, \texttt{AIME2025} $0.5$); \texttt{memory} $2/2$ ($0.75$); \texttt{vision} $4/4$ (\texttt{chartqa} $1.0$, \texttt{ai2d} $0.5$; required \texttt{torchvision==0.23.0+cu128}).\\
 \addlinespace[2pt]
-Phase 6 & vLLM \& SGLang adapters & PyPI \texttt{vllm 0.28/0.29}: upstream \texttt{Qwen3\_5ForCausalLM} \texttt{FULL\_DECODE\_ONLY} GDN bug isolated; standalone \texttt{EdgeRockMemory} SM90 graph + \texttt{PAD\_SLOT\_ID=-1} $0.0$ diff (\texttt{slot\_totals=[0,301,301,301,0]}); \texttt{-\/-enforce-eager} $100\%$ greedy parity ($B=1/3/8$). SGLang \texttt{0.5.20}: decode graphs (\texttt{1 2 4}, \texttt{fa3}) $100\%$ greedy parity ($B=1$ $2.859\,\mathrm{s}$, $B=3\to 4$, $8$-way $9.72/19.13\,\mathrm{s}$) with \texttt{SGLANG\_ENABLE\_JIT\_DEEPGEMM=0}.\\
+Phase 6 & vLLM \& SGLang adapters & PyPI \texttt{vllm 0.28/0.29}: upstream \texttt{Qwen3\_5ForCausalLM} \texttt{FULL\_DECODE\_ONLY} divergence also seen without RMA; standalone \texttt{EdgeRockMemory} SM90 graph + \texttt{PAD\_SLOT\_ID=-1} $0.0$ diff (\texttt{slot\_totals=[0,301,301,301,0]}); \texttt{-\/-enforce-eager} $100\%$ greedy parity ($B=1/3/8$). SGLang \texttt{0.5.20}: decode graphs (\texttt{1 2 4}, \texttt{fa3}) $100\%$ greedy parity ($B=1$ $2.859\,\mathrm{s}$, $B=3\to 4$, $8$-way $9.72/19.13\,\mathrm{s}$) with \texttt{SGLANG\_ENABLE\_JIT\_DEEPGEMM=0}.\\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -49,7 +49,7 @@ Native \texttt{cuda} (\texttt{fast} / \texttt{reference}) & BF16 / BF16 / BF16 (
 \addlinespace[2pt]
 Native \texttt{torch} (CUDA / CPU) & BF16 or FP32 / same / FP32 & 121.76\,MiB (BF16 KV) & Portable CPU/GPU; 1,024-token chunked prefill; all diagnostic, ablation, training, and P1--P2 extension paths\\
 \addlinespace[2pt]
-\texttt{vllm\_edgerock} / \texttt{sglang\_models} & BF16 / BF16 / FP32 (\texttt{mamba\_ssm\_dtype}) & $\approx 121.76$\,MiB & Continuous batching ($\mathrm{TP}=1$); heterogeneous $K_l$ under uniform $W_l$; prefix/radix cache and speculation disabled; PyPI \texttt{vllm 0.28/0.29} requires \texttt{-\/-enforce-eager}; SGLang \texttt{0.5.20} verified with decode CUDA Graphs\\
+\texttt{vllm\_edgerock} / \texttt{sglang\_models} & BF16 / BF16 / FP32 (\texttt{mamba\_ssm\_dtype}) & $\approx 121.76$\,MiB & Continuous batching ($\mathrm{TP}=1$); heterogeneous $K_l$ under uniform $W_l$; prefix/radix cache and speculation disabled; PyPI \texttt{vllm 0.28/0.29} tested with \texttt{-\/-enforce-eager}; SGLang \texttt{0.5.20} verified with decode CUDA Graphs\\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -75,8 +75,8 @@ EdgeRock-4B, RMA on vs.\ off at inference:
 $964/1{,}024$ ($94.1\%$) vs.\ $4/1{,}024$ ($0.4\%$) correct queries &
 All four answers correct in $205/256$ vs.\ $0/256$ contexts.
 This tests dependence on the eight RMA modules in the adapted checkpoint.\\
-Historical Hopper sweep & $12{,}124$ vs.\ $1{,}889$ output tok/s ($6.42\times$, $32\mathrm{K}+32\mathrm{K}$, $B=512$ vs.\ $64$, \texttt{k=8}) & Contextualized by our $3.39\times$ synthetic-to-realistic workload audit (Section~\ref{sec:h100-workloads})\\
-Upstream H800 qual.\ (\texttt{2026-10-18}) & $B=1$: $210.726$ output tok/s ($14.270\,\mathrm{GiB}$); $B=512$: $8{,}217.190$ ($63.548\,\mathrm{GiB}$) & Independently reproduced on H100 SXM ($205.040$ / $8{,}026.025$ output tok/s, Section~\ref{sec:h100-qual})\\
+Historical Hopper sweep & $12{,}124$ vs.\ $1{,}889$ output tok/s ($6.42\times$, $32\mathrm{K}+32\mathrm{K}$, $B=512$ vs.\ $64$, \texttt{k=8}) & Contextualized by our $3.39\times$ between-workload workload audit (Section~\ref{sec:h100-workloads})\\
+Upstream H800 qual.\ (\texttt{2026-10-18}) & $B=1$: $210.726$ output tok/s ($14.270\,\mathrm{GiB}$); $B=512$: $8{,}217.190$ ($63.548\,\mathrm{GiB}$) & Compared with a separate run on H100 SXM ($205.040$ / $8{,}026.025$ output tok/s, Section~\ref{sec:h100-qual})\\
 \bottomrule
 \end{tabularx}
 \end{table}

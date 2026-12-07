@@ -1,9 +1,9 @@
 \section{Independent Hopper H100 SXM Systems and Serving Evaluation}
 \label{sec:h100}
 
-While Ji et al.~\cite{ji2026edgerock} report historical pre-release Hopper 80GB throughput ($12{,}124$ vs.\ $1{,}889$ output tok/s at $32\mathrm{K}+32\mathrm{K}$, $B=512$ vs.\ $B=64$, $6.42\times$ via 8-way shared synthetic prompts) and an \texttt{2026-10-18} H800 qualification ($210.726$ output tok/s at $B=1$ and $8{,}217.190$ at $B=512$ on $4\mathrm{K}+2\mathrm{K}$), we perform an independent, end-to-end hardware evaluation on a single Runpod \texttt{NVIDIA H100 80GB HBM3} ($81{,}559\,\mathrm{MiB}$, SM~9.0, 16 vCPU / 251 GB RAM) using \texttt{PyTorch 2.8.0+cu128}, CUDA~12.8, cuDNN~91002, Triton~3.4.0, \texttt{flash\_attn 2.8.3}, \texttt{causal\_conv1d 1.6.2.post1}, \texttt{tilelang 0.1.9}, and \texttt{fla-core 0.5.1}. All eight frozen optimization patches remain byte-identical (\texttt{git diff} empty), and all 114 unit tests pass locally ($105$ core + $9$ infrastructure).
+Ji et al.~\cite{ji2026edgerock} report a historical Hopper comparison ($12{,}124$ versus $1{,}889$ output tokens/s at $32\mathrm{K}+32\mathrm{K}$ with different batch sizes, 512 and 64). Their H800 qualification reports $210.726$ and $8{,}217.190$ output tokens/s at $B=1$ and $512$ on $4\mathrm{K}+2\mathrm{K}$. We analyze our archived single-H100 measurements from 2 December 2026. Appendix~\ref{app:h100-receipts} gives software versions and timing conventions. This revision adds CPU experiments only.
 
-\subsection{Independent-Prefill Qualification and \texorpdfstring{$128\mathrm{K}$}{128K} Memory Determinism}
+\subsection{Independent Prompts, Throughput, and Memory Allocation}
 \label{sec:h100-qual}
 
 Table~\ref{tab:h100-main} and Figure~\ref{fig:h100-workloads}b summarize our independent H100 SXM qualification under the released \texttt{bf16\_non\_anchor} + deterministic grouped \texttt{EFFICIENT\_ATTENTION} physical-ring runtime (\texttt{fast} profile, independent prompts \texttt{k=1}):
@@ -39,15 +39,18 @@ $B=32$ refill (64 req, 512 cap) & 1,098.30 & 1,548.28 & 18.314 & 18.889 & $32$ r
 \end{tabularx}
 \end{table}
 
-\subsection{Synthetic-to-Realistic Workload Gap}
+\subsection{Throughput under Four Synthetic Workloads}
 \label{sec:h100-workloads}
 
-To test how synthetic fixed-length benchmarks generalize to realistic serving traffic, we evaluate all four workload regimes in \texttt{benchmark\_workloads.py} at $B=8$ ($2\mathrm{K}$ prefill, $512$-token cap; Figure~\ref{fig:h100-workloads}a). Eliminating 8-way prompt sharing (\texttt{fixed\_shared} $\to$ \texttt{unique\_prompts}) adds prefill work and lowers end-to-end output throughput modestly ($1{,}139.00\to 1{,}065.05\,\mathrm{tok/s}$, $-6.5\%$) while decode speed remains unchanged ($1{,}167.0\to 1{,}171.8\,\mathrm{tok/s}$). In contrast, enabling EOS (\texttt{natural\_stop}) drops output throughput to $399.25\,\mathrm{tok/s}$ ($-64.9\%$) due to early-finishing slot underutilization, and heterogeneous refill waves (\texttt{mixed\_length}, $16$ prompts, $8$ refilled) yield $335.97\,\mathrm{tok/s}$ ($-70.5\%$, a \textbf{3.39$\times$ gap} relative to \texttt{fixed\_shared}) as asynchronous refill prefills interrupt decode waves. This confirms that fixed-length shared-prompt ratios represent an idealized capacity ceiling rather than steady-state interactive serving throughput.
+At $B=8$, the fixed shared-prompt and mixed-length workloads
+yielded $1{,}139.00$ and $335.97$ output tokens/s, respectively
+($3.39\times$). Several workload factors changed together.
+ The intermediate unique-prompt and natural-stop runs yielded $1{,}065.05$ and $399.25$ output tokens/s. In particular, changing the number of prompts, stopping rule, and refill schedule together prevents attribution to a single bottleneck.
 
 \begin{figure}[!tbp]
 \centering
 \includegraphics[width=\linewidth]{fig3_h100_workloads_and_memory.pdf}
-\caption{\textbf{Independent H100 SXM systems evaluation.} \textbf{(a)} Throughput drop from synthetic shared-prompt fixed-length runs (\texttt{fixed\_shared}) to unique prompts, EOS-enabled \texttt{natural\_stop}, and \texttt{mixed\_length} refill waves ($B=8$, $2\mathrm{K}+512$). \textbf{(b)} Peak allocated and reserved GPU memory across $B=1$ ($4\mathrm{K}$ and $128\mathrm{K}$ prefill), $B=32$ refill, and $B=512$ ($63.58\,\mathrm{GiB}$ alloc / $66.23\,\mathrm{GiB}$ res within 80GB HBM).}
+\caption{\textbf{Independent H100 SXM systems evaluation.} \textbf{(a)} Throughput drop from shared-prompt fixed-length runs (\texttt{fixed\_shared}) to unique prompts, EOS-enabled \texttt{natural\_stop}, and \texttt{mixed\_length} refill waves ($B=8$, $2\mathrm{K}+512$). \textbf{(b)} Peak allocated and reserved GPU memory across $B=1$ ($4\mathrm{K}$ and $128\mathrm{K}$ prefill), $B=32$ refill, and $B=512$ ($63.58\,\mathrm{GiB}$ alloc / $66.23\,\mathrm{GiB}$ res within 80GB HBM).}
 \label{fig:h100-workloads}
 \end{figure}
 
@@ -62,7 +65,11 @@ To test how synthetic fixed-length benchmarks generalize to realistic serving tr
 \end{figure}
 
 \begin{itemize}
-\item \textbf{Prefix snapshot cache:} Across 4 growing turns ($B=1$), our \texttt{PrefixSnapshotCache} achieves $3/3$ cache hits ($15.51\,\mathrm{GiB}$ peak allocated) with verbatim answer parity. Over HTTP/SSE on a $1{,}632$-token prompt ($145$ completion tokens; Figure~\ref{fig:h100-serving}a), warm snapshot hit reduces end-to-end latency from $6.1043\,\mathrm{s}$ to $4.8438\,\mathrm{s}$ (\textbf{1.26$\times$ speedup}; SSE stream $4.4543\,\mathrm{s}$ with complete \texttt{[DONE]} and identical \texttt{391} reply).
+\item \textbf{Prefix snapshots.} The growing four-turn API example recorded three hits after the initial miss. In one ordered HTTP comparison with 1,632 prompt and 145 completion
+tokens per request, the cold and warm times were $6.1043$ and
+$4.8438$ s ($1.26\times$). The separate SSE observation was
+$4.4543$ s. No production-traffic estimate or paired SSE speedup
+is inferred.
 \item \textbf{Transactional speculation.} Generation took
 $9.471$ s for 99 tokens with speculation and $7.142$ s for
 189 tokens with ordinary decoding. Including prefill, these
@@ -75,7 +82,11 @@ Over 67 steps, the two sides of Eq.~\ref{eq:speculative-speedup}
 were $129.75$ and $55.27$ ms per step. Unequal lengths leave
 \texttt{net\_speedup\_achieved} unset, so this run establishes
 no matched-length latency ratio.
-\item \textbf{Four-suite evaluation smoke checks and engineering fixes:} All four evaluation pipelines pass with \texttt{COMPLETE} status and cluster-bootstrap intervals on H100 SXM: \texttt{stress} $16/16$ (all 7 tracks $1.0$, \texttt{hallucination\_rate} $=0.0$), \texttt{text} $12/12$ (\texttt{IFEval} $1.0$, \texttt{LiveCodeBenchV6} $1.0$, \texttt{AIME2025} $0.5$), \texttt{memory} $2/2$ (\texttt{exact\_match} $0.75$), and \texttt{vision} $4/4$ (\texttt{chartqa} $1.0$, \texttt{ai2d} $0.5$). Our audit also caught two practical host constraints: (i) \texttt{Qwen3VLVideoProcessor} hard-imports matching \texttt{torchvision} (\texttt{0.23.0+cu128}) during \texttt{--suite vision}, and (ii) fixed 56-worker verifier pools oversubscribed 16-vCPU hosts, which we fixed via adaptive \texttt{verifier\_worker\_counts(suite, cpu\_workers)} (skipping verifier pools for \texttt{vision}/\texttt{memory}).
+\item \textbf{Pipeline checks.} The stress, text, memory and vision pipelines completed
+$16/16$, $12/12$, $2/2$ and $4/4$ scheduled cases, respectively.
+These are completion counts. For example, memory exact match
+was $0.75$. The stress suite uses textual patch descriptors.
+The smoke tests exercise execution and scoring only.
 \end{itemize}
 
 \subsection{External Continuous-Batching Audit: vLLM and SGLang on H100 SXM}
@@ -83,8 +94,12 @@ no matched-length latency ratio.
 
 Testing external serving adapters on H100 SXM (\texttt{PyTorch 2.13.0+cu130}) uncovered critical engine-level boundaries (Table~\ref{tab:external-audit}):
 \begin{enumerate}
-\item \textbf{Root-cause isolation of PyPI \texttt{vllm 0.28.0 / 0.29.0} GDN CUDA-Graph regression:} Under the originally documented \texttt{mode=0 + FULL\_DECODE\_ONLY} CUDA-Graph config, PyPI \texttt{vllm 0.28.0} and \texttt{0.29.0} corrupt greedy decoding on step 1. By bisecting the model stack—completely removing \texttt{EdgeRockMemory} and \texttt{EdgeRockDecoderLayer} to fall back to upstream \texttt{Qwen3\_5ForCausalLM}—we proved the corruption is an \emph{upstream vLLM GDN graph bug}, not an RMA defect. Independently, our standalone SM90 CUDA-Graph capture+replay test of \texttt{EdgeRockMemory} with \texttt{PAD\_SLOT\_ID=-1} passed with \textbf{0.0 max difference} vs.\ eager (\texttt{slot\_totals = [0, 301, 301, 301, 0]}). Switching PyPI \texttt{vllm 0.28/0.29} to \texttt{--enforce-eager} immediately restored $100\%$ token-for-token greedy parity with native EdgeRock across $B=1$, $B=3$ concurrent, and $8$-way slot-reuse ($1{,}600$ tokens/req) runs.
-\item \textbf{SGLang \texttt{0.5.20} decode CUDA-Graph validation:} On CUDA~12.8 hosts, launching SGLang \texttt{0.5.20} requires \texttt{SGLANG\_ENABLE\_JIT\_DEEPGEMM=0} (bypassing FP8-only DeepGEMM JIT requiring NVCC $\ge 12.9$). With \texttt{--cuda-graph-bs-decode 1 2 4} and \texttt{--attention-backend fa3}, SGLang achieved exact token-for-token greedy parity with native EdgeRock and passed $B=1$ ($2.859\,\mathrm{s}$), padded $B=3\to 4$ CUDA-Graph execution, and $8$-way slot reuse ($1{,}600$ tokens/req in two waves: $9.72\,\mathrm{s} / 19.13\,\mathrm{s}$).
+\item \textbf{vLLM graph divergence.} Greedy outputs diverged in the archived vLLM 0.28.0 and 0.29.0 graph tests. Under the tested graph configuration, the reported divergence
+persisted with the upstream Qwen model after removal of EdgeRock
+modules. This narrows the failure to a path that does not require
+RMA. The responsible operation remains unresolved. Eager-mode
+and SGLang parity refer to the tested versions, inputs and batch sizes. In the standalone memory test, the maximum absolute deviation from eager execution was zero.
+\item \textbf{SGLang 0.5.20.} With decode graph batches 1, 2 and 4, the FA3 backend and DeepGEMM JIT disabled, the tested greedy outputs agreed with the native reference for a single request, a padded batch, and eight requests in two waves.
 \end{enumerate}
 
 \begin{table}[!htbp]
@@ -96,10 +111,10 @@ Testing external serving adapters on H100 SXM (\texttt{PyTorch 2.13.0+cu130}) un
 \toprule
 Engine (version) & Execution mode & Parity \& concurrency & Verified H100 SXM boundary\\
 \midrule
-PyPI \texttt{vllm} (\texttt{0.28.0 / 0.29.0}) & \texttt{FULL\_DECODE\_ONLY} & Fails (step-1 GDN bug) & Reproduced on pure upstream \texttt{Qwen3\_5ForCausalLM} without RMA\\
+PyPI \texttt{vllm} (\texttt{0.28.0 / 0.29.0}) & \texttt{FULL\_DECODE\_ONLY} & Step-1 divergence & Reproduced on pure upstream \texttt{Qwen3\_5ForCausalLM} without RMA\\
 Standalone \texttt{EdgeRockMemory} & SM90 CUDA Graph & \textbf{0.0 max diff} & \texttt{PAD\_SLOT\_ID=-1} verified; \texttt{slot\_totals = [0, 301, 301, 301, 0]}\\
 PyPI \texttt{vllm} (\texttt{0.29.0}) & \texttt{--enforce-eager} & \textbf{100\% greedy parity} & $B=1$, $B=3$ concurrent, $8$-way slot reuse ($1{,}600$ tok/req) pass\\
-\texttt{sglang} (\texttt{0.5.20}) & Decode graphs (\texttt{1 2 4}, \texttt{fa3}) & \textbf{100\% greedy parity} & Needs \texttt{SGLANG\_ENABLE\_JIT\_DEEPGEMM=0} on CUDA~12.8; $B=1/3/8$ pass\\
+\texttt{sglang} (\texttt{0.5.20}) & Decode graphs (\texttt{1 2 4}, \texttt{fa3}) & \textbf{100\% greedy parity} & Used \texttt{SGLANG\_ENABLE\_JIT\_DEEPGEMM=0} on CUDA~12.8; $B=1/3/8$ pass\\
 \bottomrule
 \end{tabularx}
 \end{table}

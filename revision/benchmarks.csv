@@ -1,0 +1,30 @@
+task,group,edgerock,qwen,delta_pp
+MBPP,Canonical Code & Instr.,87.8,71.0,16.8
+HumanEval,Canonical Code & Instr.,96.7,86.0,10.7
+IFBench,Canonical Code & Instr.,65.3,60.3,5.0
+DROP,Canonical Code & Instr.,77.2,76.0,1.2
+IFEval,Canonical Code & Instr.,88.0,89.6,-1.6
+SuperGPQA,English Knowledge & Sci.,60.0,52.8,7.2
+MMLU,English Knowledge & Sci.,88.2,85.2,3.0
+MMLU-Redux,English Knowledge & Sci.,92.0,89.8,2.2
+MMLU-Pro,English Knowledge & Sci.,79.8,77.7,2.1
+ARC-E,English Knowledge & Sci.,98.0,98.4,-0.4
+ARC-C,English Knowledge & Sci.,95.5,96.8,-1.3
+GPQA-Diamond,English Knowledge & Sci.,64.6,77.3,-12.7
+GSM8K,Core & Comp. Math,94.5,94.8,-0.3
+MATH-500,Core & Comp. Math,97.5,98.0,-0.5
+HMMT Feb 2026,Core & Comp. Math,63.6,65.9,-2.3
+HMMT Feb 2025,Core & Comp. Math,71.8,74.6,-2.8
+AIME 2024,Core & Comp. Math,86.7,89.6,-2.9
+AIME 2026,Core & Comp. Math,84.6,87.9,-3.3
+AIME 2025,Core & Comp. Math,77.4,80.8,-3.4
+HMMT Nov 2025,Core & Comp. Math,69.8,78.3,-8.5
+BBH,Hard Reasoning & Code,85.4,86.2,-0.8
+MuSR,Hard Reasoning & Code,60.4,64.9,-4.5
+BBEH,Hard Reasoning & Code,28.9,34.6,-5.7
+LiveCodeBench v6,Hard Reasoning & Code,61.6,75.7,-14.1
+WinoGrande,"Chinese, Logic & Compl.",77.9,87.1,-9.2
+C-Eval,"Chinese, Logic & Compl.",74.6,84.0,-9.4
+LogiQA2,"Chinese, Logic & Compl.",72.2,82.2,-10.0
+CMMLU,"Chinese, Logic & Compl.",73.3,83.9,-10.6
+HellaSwag,"Chinese, Logic & Compl.",64.9,80.6,-15.7

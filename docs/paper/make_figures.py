@@ -1,37 +1,14 @@
-#!/usr/bin/env python3
-"""Generate 4 original publication-quality vector PDF figures for Paper.pdf.
-
-All plotted values are computed directly from live repository code
-(minimal_case.py, Proposition 3 closed-form equations) and local H100 SXM
-acceptance JSON receipts under outputs/hw-acceptance-20261201/, plus the
-published 29-benchmark scores of Ji et al. (2026) for our domain re-analysis.
-"""
-from __future__ import annotations
-
+"""Rebuild the four paper figures from frozen CPU traces and archived receipts."""
+import csv
 import json
 from pathlib import Path
-import sys
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import torch
 
 ROOT = Path(__file__).resolve().parents[2]
-for p in (str(ROOT), str(ROOT / "runtime")):
-    if p not in sys.path:
-        sys.path.insert(0, p)
-
-from modeling_edgerock import EdgeRockForCausalLM
-from runtime.training.losses import edgerock_training_loss
-from runtime.training.minimal_case import (
-    _evaluate_scorer,
-    _generate_synthetic_binding_batch,
-    _make_repro_config,
-)
-from runtime.training.stages import configure_stage_trainable_params
-
 FIG_DIR = Path(__file__).resolve().parent / "figures"
 RECEIPTS_DIR = Path(__file__).resolve().parent / "receipts" / "hw-acceptance-20261201"
 HW_DIR = RECEIPTS_DIR if RECEIPTS_DIR.exists() else (ROOT / "outputs" / "hw-acceptance-20261201")
@@ -53,116 +30,20 @@ plt.rcParams.update(
 )
 
 
-def _trace_scorer_repro(steps: int = 25, seed: int = 42) -> dict:
-    """Run exact seed-42 minimal_case protocol and record held-out eval each step."""
-    torch.manual_seed(seed)
-    gen = torch.Generator().manual_seed(seed)
-    device = torch.device("cpu")
-    cfg = _make_repro_config()
-    model = EdgeRockForCausalLM(cfg).to(device)
-    configure_stage_trainable_params(model, "M0")
-
-    anchor_tokens = (5, 6, 7, 8)
-    chunk_size = 4
-    seq_len = 24
-    batch_size = 8
-
-    val_ids, _, val_util = _generate_synthetic_binding_batch(
-        batch_size=16,
-        seq_len=seq_len,
-        chunk_size=chunk_size,
-        anchor_tokens=anchor_tokens,
-        distractor_min=20,
-        vocab_size=cfg.vocab_size,
-        generator=gen,
-        device=device,
-    )
-    init_eval = _evaluate_scorer(model, val_ids, val_util, layer_idx=3, chunk_size=chunk_size)
-
-    mem = model.model.layers[3].memory
-    with torch.no_grad():
-        torch.nn.init.normal_(mem.admission_up.weight, std=1e-3, generator=gen)
-
-    # Pure LM-only gradient norm
-    model.train()
-    model.zero_grad()
-    lm_only = edgerock_training_loss(
-        model, input_ids=val_ids[:4], labels=val_ids[:4], utilities=None, lambda_rank=0.0, chunk_size=chunk_size
-    )
-    lm_only["total_loss"].backward()
-    lm_grad = 0.0 if mem.admission_up.weight.grad is None else float(mem.admission_up.weight.grad.norm().item())
-    model.zero_grad()
-
-    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=2e-2, weight_decay=1e-4)
-    step_list = [0]
-    rank_acc = [init_eval["ranking_accuracy"]]
-    hit_rate = [init_eval["anchor_hit_rate"]]
-    joint_grad = 0.0
-
-    for step in range(steps):
-        tr_ids, tr_labels, tr_util = _generate_synthetic_binding_batch(
-            batch_size=batch_size,
-            seq_len=seq_len,
-            chunk_size=chunk_size,
-            anchor_tokens=anchor_tokens,
-            distractor_min=20,
-            vocab_size=cfg.vocab_size,
-            generator=gen,
-            device=device,
-        )
-        model.train()
-        opt.zero_grad()
-        utilities = {3: tr_util.unsqueeze(-1).expand(batch_size, seq_len, cfg.num_key_value_heads)}
-        loss_dict = edgerock_training_loss(
-            model, input_ids=tr_ids, labels=tr_labels, utilities=utilities, lambda_rank=1.0, chunk_size=chunk_size
-        )
-        loss_dict["total_loss"].backward()
-        if step == 0 and mem.admission_up.weight.grad is not None:
-            joint_grad = float(mem.admission_up.weight.grad.norm().item())
-        opt.step()
-
-        ev = _evaluate_scorer(model, val_ids, val_util, layer_idx=3, chunk_size=chunk_size)
-        step_list.append(step + 1)
-        rank_acc.append(ev["ranking_accuracy"])
-        hit_rate.append(ev["anchor_hit_rate"])
-
-    return {
-        "steps": step_list,
-        "rank_acc": rank_acc,
-        "hit_rate": hit_rate,
-        "lm_grad": lm_grad,
-        "joint_grad": joint_grad,
-    }
-
-
 def make_fig1() -> dict:
-    tr = _trace_scorer_repro(steps=25, seed=42)
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.75), dpi=300)
-
-    # Panel (a): Scorer convergence vs LM-only flatline
-    steps = np.array(tr["steps"])
-    acc = np.array(tr["rank_acc"]) * 100.0
-    hits = np.array(tr["hit_rate"]) * 100.0
-    ax1.plot(steps, acc, color="#1F5AA6", lw=2.0, marker="o", ms=3.0, label="Held-out pairwise ranking acc. (ours)")
-    ax1.plot(steps, hits, color="#2E8B57", lw=1.7, ls="--", marker="s", ms=2.6, label="Committed anchor hit rate (ours)")
-    ax1.axhline(
-        acc[0], color="#C0392B", lw=1.4, ls=":", label=f"Pure $\\mathcal{{L}}_{{\\mathrm{{LM}}}}$ baseline ($\\|\\nabla\\|={tr['lm_grad']:.1f}$)"
-    )
-    ax1.annotate(
-        f"Step-0 $\\|\\nabla_{{\\theta_{{\\mathrm{{adm}}}}}}\\|={tr['joint_grad']:.4f}$\nFinal acc. {acc[-1]:.1f}%",
-        xy=(steps[-1], acc[-1]),
-        xytext=(10.5, 42),
-        fontsize=7.2,
-        bbox=dict(boxstyle="round,pad=0.25", fc="#F4F7FB", ec="#1F5AA6", lw=0.7),
-        arrowprops=dict(arrowstyle="->", color="#1F5AA6", lw=0.8),
-    )
-    ax1.set_title("(a) Admission Scorer Gradient Unblocking (CPU Repro)")
-    ax1.set_xlabel("Optimization step")
-    ax1.set_ylabel("Held-out metric (%)")
-    ax1.set_xlim(0, 25.5)
-    ax1.set_ylim(0, 105)
-    ax1.grid(axis="y", ls="--", alpha=0.3)
-    ax1.legend(loc="lower right", frameon=True, framealpha=0.92)
+    traces = [json.loads((ROOT / "revision/E1" / f"pair-{seed}.json").read_text())
+              for seed in range(42, 47)]
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.85), dpi=300)
+    steps = np.arange(26)
+    for arm, label, color in (("joint", "LM + ranking", "#1F5AA6"), ("lm", "LM only", "#B04434")):
+        values = 100*np.array([[r["ranking_accuracy"] for r in t[arm]] for t in traces])
+        mean, sd = values.mean(0), values.std(0, ddof=1)
+        ax1.fill_between(steps, mean-sd, mean+sd, alpha=.16, color=color)
+        ax1.plot(steps, mean, color=color, lw=1.7, label=label)
+    ax1.set(xlim=(0, 25), ylim=(0, 106), xlabel="Completed updates",
+            ylabel="Held-out pairwise accuracy (%)", title="(a) Five paired CPU runs")
+    ax1.grid(axis="y", alpha=.3)
+    ax1.legend(loc="lower right")
 
     # Panel (b): Null-slot mass dilution (Proposition 3) vs capacity-aware null logit
     n = np.geomspace(1, 1024, 300)
@@ -178,14 +59,6 @@ def make_fig1() -> dict:
     ax2.plot(n, a0_cap_b0, color="#1F5AA6", lw=2.0, label=r"Capacity-aware $\ell_{0,h}=\log n + b_h$ ($b_h=0$)")
     ax2.plot(n, a0_cap_b1, color="#2E8B57", lw=1.5, ls=":", label=r"Capacity-aware ($b_h=+1.0$)")
     ax2.scatter([1024], [100.0 / 1025.0], color="#C0392B", s=24, zorder=5)
-    ax2.annotate(
-        "H100 Triton BF16 parity:\nprefill 0.0156 / decode 0.0312",
-        xy=(1024, 50.0),
-        xytext=(12, 13),
-        fontsize=6.9,
-        bbox=dict(boxstyle="round,pad=0.25", fc="#F4F7FB", ec="#1F5AA6", lw=0.7),
-        arrowprops=dict(arrowstyle="->", color="#1F5AA6", lw=0.8),
-    )
     ax2.set_xscale("log", base=2)
     ax2.set_xticks([1, 4, 16, 64, 256, 1024])
     ax2.set_xticklabels(["1", "4", "16", "64", "256", "1024"])
@@ -200,50 +73,13 @@ def make_fig1() -> dict:
     out = FIG_DIR / "fig1_scorer_and_null.pdf"
     fig.savefig(out)
     plt.close(fig)
-    return {
-        "lm_grad": tr["lm_grad"],
-        "joint_grad": tr["joint_grad"],
-        "init_acc": tr["rank_acc"][0],
-        "final_acc": tr["rank_acc"][-1],
-        "init_hit": tr["hit_rate"][0],
-        "final_hit": tr["hit_rate"][-1],
-    }
+    return {"seeds": [t["seed"] for t in traces]}
 
 
 def make_fig2() -> None:
-    # Exact published 29-benchmark scores from Ji et al. (2026), EdgeRock-4B minus Qwen3.5-4B (pp)
-    rows = [
-        # (name, delta, group)
-        ("MBPP", 87.8 - 71.0, "Canonical Code & Instr."),
-        ("HumanEval", 96.7 - 86.0, "Canonical Code & Instr."),
-        ("IFBench", 65.3 - 60.3, "Canonical Code & Instr."),
-        ("DROP F1", 77.2 - 76.0, "Canonical Code & Instr."),
-        ("IFEval", 88.0 - 89.6, "Canonical Code & Instr."),
-        ("SuperGPQA", 60.0 - 52.8, "English Knowledge & Sci."),
-        ("MMLU", 88.2 - 85.2, "English Knowledge & Sci."),
-        ("MMLU-Redux", 92.0 - 89.8, "English Knowledge & Sci."),
-        ("MMLU-Pro", 79.8 - 77.7, "English Knowledge & Sci."),
-        ("ARC-E", 98.0 - 98.4, "English Knowledge & Sci."),
-        ("ARC-C", 95.5 - 96.8, "English Knowledge & Sci."),
-        ("GPQA-Diamond", 64.6 - 77.3, "English Knowledge & Sci."),
-        ("GSM8K", 94.5 - 94.8, "Core & Comp. Math"),
-        ("MATH-500", 97.5 - 98.0, "Core & Comp. Math"),
-        ("HMMT Feb 26", 63.6 - 65.9, "Core & Comp. Math"),
-        ("HMMT Feb 25", 71.8 - 74.6, "Core & Comp. Math"),
-        ("AIME 2024", 86.7 - 89.6, "Core & Comp. Math"),
-        ("AIME 2026", 84.6 - 87.9, "Core & Comp. Math"),
-        ("AIME 2025", 77.4 - 80.8, "Core & Comp. Math"),
-        ("HMMT Nov 25", 69.8 - 78.3, "Core & Comp. Math"),
-        ("BBH", 85.4 - 86.2, "Hard Reasoning & Code"),
-        ("MuSR", 60.4 - 64.9, "Hard Reasoning & Code"),
-        ("BBEH", 28.9 - 34.6, "Hard Reasoning & Code"),
-        ("LiveCodeBench v6", 61.6 - 75.7, "Hard Reasoning & Code"),
-        ("WinoGrande", 77.9 - 87.1, "Chinese, Logic & Compl."),
-        ("C-Eval", 74.6 - 84.0, "Chinese, Logic & Compl."),
-        ("LogiQA2", 72.2 - 82.2, "Chinese, Logic & Compl."),
-        ("CMMLU", 73.3 - 83.9, "Chinese, Logic & Compl."),
-        ("HellaSwag", 64.9 - 80.6, "Chinese, Logic & Compl."),
-    ]
+    with (ROOT / "revision/benchmarks.csv").open() as fh:
+        rows = [(r["task"], float(r["delta_pp"]), r["group"]) for r in csv.DictReader(fh)]
+    assert len(rows) == 29 and len({r[0] for r in rows}) == 29
     rows_sorted = sorted(rows, key=lambda r: r[1])
     names = [r[0] for r in rows_sorted]
     deltas = np.array([r[1] for r in rows_sorted])
@@ -367,7 +203,7 @@ def make_fig4() -> None:
     for bar, v in zip(bars_a, vals_a):
         ax1.text(bar.get_x() + bar.get_width() / 2, v + 0.14, f"{v:.3f} s", ha="center", va="bottom", fontsize=7.3)
     ax1.annotate(
-        f"{http['speedup_ratio']:.2f}x speedup\n(1,632 prompt tok)",
+        f"{http['speedup_ratio']:.2f}x cold/warm\n(1,632 prompt tok)",
         xy=(1, http["req2_seconds"]),
         xytext=(1.12, 6.25),
         fontsize=7.2,
@@ -381,7 +217,7 @@ def make_fig4() -> None:
     ax1.set_ylim(0, 7.6)
     ax1.grid(axis="y", ls="--", alpha=0.28)
 
-    # Panel (b): Transactional speculative decoding breakdown vs ordinary baseline
+    # Panel (b): Generation wall time including prefill
     prefill = sm["prefill_seconds"]
     draft = sm["draft_seconds"]
     verify = sm["verify_seconds"]
@@ -389,13 +225,13 @@ def make_fig4() -> None:
     snap_acc = sm["snapshot_restore_seconds"] + sm["acceptance_seconds"] + sm["overhead_seconds"]
     ord_sec = sm["ordinary_generation_seconds"]
 
-    ax2.bar([0], [ord_sec], width=0.45, color="#7F8C8D", label=f"Ordinary baseline ({sm['ordinary_emitted_tokens']} tok)")
+    ax2.bar([0], [ord_sec], width=0.45, color="#7F8C8D", label="Ordinary")
     bottom = 0.0
     parts = [
         ("Prefill", prefill, "#5FA2DD"),
         ("Target verify", verify, "#1F5AA6"),
-        ("Rollback replay", replay, "#C0392B"),
-        ("Snap+accept+draft", snap_acc + draft, "#E67E22"),
+        ("Commit/replay", replay, "#C0392B"),
+        ("Other incl. draft", snap_acc + draft, "#E67E22"),
     ]
     for pname, val, col in parts:
         ax2.bar([1], [val], bottom=bottom, width=0.45, color=col, label=f"{pname} ({val:.2f} s)")
@@ -403,21 +239,14 @@ def make_fig4() -> None:
 
     ax2.text(0, ord_sec + 0.18, f"{ord_sec:.3f} s", ha="center", va="bottom", fontsize=7.3, fontweight="bold")
     ax2.text(1, bottom + 0.18, f"{bottom:.3f} s", ha="center", va="bottom", fontsize=7.3, fontweight="bold")
-    ax2.annotate(
-        f"LHS {sm['net_speedup_inequality_lhs']:.3f} s > RHS {sm['net_speedup_inequality_rhs']:.3f} s\n"
-        f"(acc. {sm['acceptance_rate']*100:.1f}%, {sm['mean_emitted_tokens']:.2f} tok/step)",
-        xy=(1, bottom),
-        xytext=(-0.38, 10.0),
-        fontsize=6.7,
-        bbox=dict(boxstyle="round,pad=0.22", fc="#FFF7EE", ec="#C0392B", lw=0.7),
-    )
     ax2.set_xticks([0, 1])
-    ax2.set_xticklabels(["Ordinary decode\n(baseline)", "Transactional n-gram\n(draft_k=3, 99 tok)"], fontsize=7.3)
+    ax2.set_xticklabels([f"Ordinary\n{sm['ordinary_emitted_tokens']} tokens",
+                         f"Speculative\n{sm['emitted_tokens']} tokens"], fontsize=7.5)
     ax2.set_ylabel("Generation wall time (s)")
-    ax2.set_title("(b) Speculative Overhead Decomposition (H100)")
-    ax2.set_ylim(0, 12.2)
+    ax2.set_title("(b) Unequal output lengths (H100)")
+    ax2.set_ylim(0, 15.5)
     ax2.grid(axis="y", ls="--", alpha=0.28)
-    ax2.legend(loc="upper left", bbox_to_anchor=(0.0, 0.78), frameon=True, framealpha=0.92, fontsize=6.4)
+    ax2.legend(loc="upper center", ncol=2, fontsize=6.1, columnspacing=0.7)
 
     fig.tight_layout(pad=0.9)
     fig.savefig(FIG_DIR / "fig4_serving_protocols_h100.pdf")

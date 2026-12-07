@@ -58,3 +58,26 @@ for n,key in (("evaluated_draft_tokens","acceptance_rate"),("proposed_draft_toke
 print("Generation ms/token",1000*s["generation_wall_seconds"]/ns,1000*s["ordinary_generation_seconds"]/no)
 print("Decode ms/token",1000*ds/ns,1000*s["ordinary_per_token_seconds"])
 print("PASS: archived arithmetic only. No matched-latency or model-quality inference.")
+
+if "--export" in sys.argv:
+    import csv
+    import hashlib
+    dest = root/"revision"
+    labels = ["Canonical Code & Instr.", "English Knowledge & Sci.", "Core & Comp. Math",
+              "Hard Reasoning & Code", "Chinese, Logic & Compl."]
+    with (dest/"benchmarks.csv").open("w", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(["task","group","edgerock","qwen","delta_pp"])
+        for g,label in zip(groups, labels):
+            for n in g.split("|"):
+                w.writerow([n,label,*rows[n],delta[n]])
+    opt=root/"runtime/optimizations"
+    meta=json.loads((opt/"SOURCE.json").read_text())
+    check(len(meta["components"])==8,"manifest size")
+    with (dest/"release-hashes.txt").open("w") as f:
+        print("SOURCE.json base_commit",meta["base_commit"],file=f)
+        for name, rec in sorted(meta["components"].items()):
+            sha=hashlib.sha256((opt/name).read_bytes()).hexdigest()
+            check(sha==rec["release_sha256"],name)
+            print(name,sha,"release match","report match" if sha==rec["report_source_sha256"] else "report differs",file=f)
+        print("Separate file: inference_kernels.py",hashlib.sha256((root/"runtime/model/inference_kernels.py").read_bytes()).hexdigest(),file=f)

@@ -6,12 +6,12 @@
 
 Ji et al.~\cite{ji2026edgerock} report that EdgeRock-4B reaches $82.9\%$ mean pass@1 on AIME 2024--2026 ($96.3\%$ of Qwen3.5-4B's $86.1\%$, vs.\ $\le 18.8\%$ across 16 bounded-state comparators up to 14B) and $84.9\%$ vs.\ $89.1\%$ ($95.3\%$ ratio) across six single-image VQA benchmarks. However, re-analyzing all 29 published text benchmarks by domain family (Figure~\ref{fig:tradeoffs}; Table~\ref{tab:domain-summary}) reveals that the $-2.5$ pp equal-weight mean shift ($77.2\%$ vs.\ $79.7\%$) masks sharp structural polarization: \textbf{8 benchmarks improve while 21 regress}.
 
-Specifically, canonical function synthesis (MBPP $+16.8$ pp, HumanEval $+10.7$ pp), English multidisciplinary knowledge (SuperGPQA $+7.2$ pp, MMLU $+3.0$ pp, MMLU-Redux $+2.2$ pp, MMLU-Pro $+2.1$ pp), and verifiable instruction constraints (IFBench $+5.0$ pp) show substantial gains, whereas contamination-free competitive programming (LiveCodeBench v6 $-14.1$ pp), graduate science (GPQA-Diamond $-12.7$ pp), Chinese knowledge (CMMLU $-10.6$ pp, C-Eval $-9.4$ pp), formal logic (LogiQA2 $-10.0$ pp), and commonsense completion (HellaSwag $-15.7$ pp, WinoGrande $-9.2$ pp) suffer steep drops.
+Specifically, canonical function synthesis (MBPP $+16.8$ pp, HumanEval $+10.7$ pp), English multidisciplinary knowledge (SuperGPQA $+7.2$ pp, MMLU $+3.0$ pp, MMLU-Redux $+2.2$ pp, MMLU-Pro $+2.1$ pp), and verifiable instruction constraints (IFBench $+5.0$ pp) show substantial gains, whereas competitive programming (LiveCodeBench v6 $-14.1$ pp), graduate science (GPQA-Diamond $-12.7$ pp), Chinese knowledge (CMMLU $-10.6$ pp, C-Eval $-9.4$ pp), formal logic (LogiQA2 $-10.0$ pp), and commonsense completion (HellaSwag $-15.7$ pp, WinoGrande $-9.2$ pp) suffer steep drops.
 
 \begin{figure}[!tbp]
 \centering
 \includegraphics[width=\linewidth]{fig2_capability_tradeoffs.pdf}
-\caption{\textbf{Our domain-stratified re-analysis of EdgeRock-4B vs.\ Qwen3.5-4B across 29 benchmarks} (raw scores from Ji et al.~\cite{ji2026edgerock}). Gains cluster in canonical Python synthesis, verifiable constraints, and English knowledge, whereas regressions concentrate in Chinese knowledge, logic/completion, graduate science, and contamination-free coding.}
+\caption{\textbf{Our domain-stratified re-analysis of EdgeRock-4B vs.\ Qwen3.5-4B across 29 benchmarks} (raw scores from Ji et al.~\cite{ji2026edgerock}). Gains cluster in canonical Python synthesis, verifiable constraints, and English knowledge, whereas regressions concentrate in Chinese knowledge, logic/completion, graduate science, and coding.}
 \label{fig:tradeoffs}
 \end{figure}
 
