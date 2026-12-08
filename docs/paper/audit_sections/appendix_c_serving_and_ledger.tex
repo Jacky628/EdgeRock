@@ -95,15 +95,15 @@ Progress \& RoPE state & Cumulative valid token count \texttt{total}, next 1D/3D
 \State $E\gets [\,]$;\quad $\mathrm{all\_acc}\gets\mathrm{true}$
 \For{$i=1,\ldots,K_{\mathrm{draft}}$}
   \State Form target distribution $p_i$ from $(\ell_t\text{ if }i=1\text{ else }\ell^{\mathrm{ver}}_{i-1})$ with presence penalty over $y_{\mathrm{gen}}\Vert E$
-  \State Draw $u\sim\mathrm{Uniform}(0,1;\mathcal G)$ \Comment{PRNG $\mathcal G$ advances monotonically; never rolled back}
-  \If{$u < \min\bigl(1, p_i(\hat y_i)/q_i(\hat y_i)\bigr)$}
+  \State Sampling only: draw $u\sim\mathrm{Uniform}(0,1;\mathcal G)$ \Comment{PRNG $\mathcal G$ advances monotonically; never rolled back}
+  \If{greedy: $\hat y_i=\arg\max p_i$;\ \ sampling: $u < \min\bigl(1, p_i(\hat y_i)/q_i(\hat y_i)\bigr)$}
     \State Append $\hat y_i$ to $E$;\quad \textbf{if} $\hat y_i\in\mathrm{EOS}$ \textbf{then} $\mathrm{all\_acc}\gets\mathrm{false}$;\ \textbf{break}
   \Else
-    \State $\mathrm{all\_acc}\gets\mathrm{false}$;\quad Sample $y^{\mathrm{corr}}\sim \mathrm{Normalize}(\max(0,p_i-q_i);\mathcal G)$;\quad Append $y^{\mathrm{corr}}$ to $E$;\quad \textbf{break}
+    \State $\mathrm{all\_acc}\gets\mathrm{false}$;\ append $y^{\mathrm{corr}}=\arg\max p_i$ (greedy) or $y^{\mathrm{corr}}\sim \mathrm{Normalize}(\max(0,p_i-q_i);\mathcal G)$;\ \textbf{break}
   \EndIf
 \EndFor
 \If{$\mathrm{all\_acc}$ and remaining token budget $>K_{\mathrm{draft}}$}
-  \State Sample bonus token $y^{\mathrm{bonus}}\sim p_{K_{\mathrm{draft}}+1}(\ell^{\mathrm{ver}}_{K_{\mathrm{draft}}};\mathcal G)$ and append to $E$
+  \State Draw bonus token $y^{\mathrm{bonus}}\sim p_{K_{\mathrm{draft}}+1}(\ell^{\mathrm{ver}}_{K_{\mathrm{draft}}};\mathcal G)$ ($\arg\max$ if greedy) and append to $E$
 \EndIf
 \State Truncate $E$ at the first stop event, including its triggering token
 \State $r\gets |E|-\mathbf{1}\{\text{last token triggers EOS or a stop condition}\}$

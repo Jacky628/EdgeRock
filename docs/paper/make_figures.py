@@ -124,7 +124,7 @@ def make_fig2() -> None:
 
 def make_fig3() -> None:
     modes = ["fixed_shared", "unique_prompts", "natural_stop", "mixed_length"]
-    mode_labels = ["Shared fixed\n(k=8, 1 prompt)", "Unique prompts\n(k=1, 8 prompts)", "Natural stop\n(EOS enabled)", "Mixed-length\n(16 req, 8 refilled)"]
+    mode_labels = ["Shared\nfixed\n(k=8)", "Unique\nprompts\n(k=1)", "Natural\nstop\n(EOS)", "Mixed\nlength\n(8 refilled)"]
     dec_tps, e2e_tps = [], []
     for m in modes:
         d = json.loads((HW_DIR / f"p2-workload-{m}.json").read_text())
@@ -161,12 +161,12 @@ def make_fig3() -> None:
             h = bar.get_height()
             ax1.text(bar.get_x() + bar.get_width() / 2, h + 22, f"{h:.0f}", ha="center", va="bottom", fontsize=6.7)
     ax1.set_xticks(x)
-    ax1.set_xticklabels(mode_labels, fontsize=7.0)
+    ax1.set_xticklabels(mode_labels, fontsize=6.6)
     ax1.set_ylabel("Throughput (tokens/s)")
-    ax1.set_title("(a) H100 SXM Workload-Mode Gap (B=8, 2K+512)")
-    ax1.set_ylim(0, 1380)
+    ax1.set_title("(a) Four workloads (B=8, 2K+512)")
+    ax1.set_ylim(0, 1700)
     ax1.grid(axis="y", ls="--", alpha=0.28)
-    ax1.legend(loc="upper right", frameon=True, framealpha=0.92)
+    ax1.legend(loc="upper right", ncol=2, frameon=True, framealpha=0.92, fontsize=6.4)
 
     xm = np.arange(len(mem_labels))
     bm1 = ax2.bar(xm - w / 2, alloc_gib, width=w, color="#2E8B57", label="Peak allocated (GiB)")
@@ -179,7 +179,7 @@ def make_fig3() -> None:
     ax2.set_xticks(xm)
     ax2.set_xticklabels(mem_labels, fontsize=7.0)
     ax2.set_ylabel("GPU Memory (GiB)")
-    ax2.set_title("(b) H100 SXM Memory Determinism (BF16 State)")
+    ax2.set_title("(b) Peak GPU memory (BF16 state)")
     ax2.set_ylim(0, 88)
     ax2.grid(axis="y", ls="--", alpha=0.28)
     ax2.legend(loc="upper left", frameon=True, framealpha=0.92, fontsize=6.8)

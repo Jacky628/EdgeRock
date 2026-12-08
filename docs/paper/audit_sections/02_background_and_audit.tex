@@ -46,7 +46,7 @@ g_{t,h} &= \tanh(s_h)\,2\sigma\!\left(\frac{\bar q_{t,h}^{\top}b_h}{\sqrt d}+c_h
 \subsection{Programmatic Parameter, Four-Tier State, and Checkpoint Audits}
 \label{sec:audit-ledger}
 
-Our first contribution is a deterministic programmatic audit (\texttt{run.py audit}) over the released EdgeRock-4B configuration, weights, and runtime kernels that resolves three ambiguities in the original release:
+We first run a deterministic programmatic audit (\texttt{run.py audit}) over the released EdgeRock-4B configuration, weights, and runtime kernels. It clarifies three points that the original release leaves ambiguous:
 
 \begin{enumerate}
 \item \textbf{Exact RMA parameter overhead ($+372{,}310{,}272$ parameters).} Summing independent $Q,K,V,O$ projections ($209{,}715{,}200$), residual SwiGLU writers ($157{,}286{,}400$), causal admission scorers ($5{,}251{,}072$), and norms/signed gates ($57{,}600$) across all eight hybrid layers yields exactly $46{,}538{,}784$ parameters/layer and $372{,}310{,}272$ total parameters (Table~\ref{tab:audit-summary})—representing $+8.85\%$ parameter capacity over the $4.21\mathrm{B}$ base decoder that must be controlled in architectural ablations (Section~\ref{sec:capability-diagnostics}).

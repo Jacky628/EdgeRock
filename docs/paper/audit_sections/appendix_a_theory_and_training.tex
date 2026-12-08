@@ -105,7 +105,7 @@ We implement four opt-in admission controls to counteract Proposition~\ref{prop:
 \item \emph{Associative static quota ($K=K_{\mathrm{long}}+K_{\mathrm{recent}}$):} Assigns the $K_{\mathrm{recent}}$ largest deduplicated source positions priority $10^{30}+t_i$ and fills the remaining $K_{\mathrm{long}}$ slots by descending $a_i$ with bidirectional backfill whenever one partition is underfilled.
 \item \emph{Prefix-scan-invariant linear age bias:} Evaluates $\tilde a_i=a_i+\lambda_{\mathrm{age}} t_i$; because the current step $t$ cancels in pairwise comparisons $(a_i-\lambda_{\mathrm{age}}(t-t_i))-(a_j-\lambda_{\mathrm{age}}(t-t_j))=\tilde a_i-\tilde a_j$, associativity (Proposition~\ref{prop:topk-invariant}) is preserved.
 \item \emph{Causal EMA read-feedback rescoring:} Tracks group-averaged non-null attention utilization $f_j\gets \rho f_j+(1-\rho)\bar w_j$ in auxiliary state outside the 9 dataclass fields and rescores surviving anchors at block commit $b+1$ via $\tilde a_j^{(b+1)}=a_j^{\mathrm{base}}+\alpha_{\mathrm{fb}}f_j-\beta_{\mathrm{fb}}\frac{(b+1)C-t_j}{C}$.
-\item \emph{Block-end contextualized admission:} Computes a mean-pooled summary vector strictly over the completed block $\mathcal B_b$ before scoring candidates in $\mathcal B_b$, preventing any cross-block leakage while enriching local salience context.
+\item \emph{Block-end contextualized admission:} Computes a mean-pooled summary over the completed block $\mathcal B_b$ and uses it when scoring that block's candidates; no later block contributes.
 \end{itemize}
 
 \paragraph{3. Iso-$72\,\mathrm{MiB}$ heterogeneous layer schedules.}
@@ -118,4 +118,4 @@ When \texttt{two\_hop\_enabled} is active, after reading the first-hop vector $r
 q_{t,h}^{(2)} = R(\mathbf p_t)\bar q_{t,h}^{(2)},
 \label{eq:two-hop}
 \end{equation}
-with $W_{\mathrm{down}}\in\mathbb R^{256\times 4096}$, $W_{\mathrm{up}}\in\mathbb R^{4096\times 256}$, and zero-initialized output scale $\gamma_h$ yielding $r_t=r_t^{(1)}+\gamma_h r_t^{(2)}$. Candidate writing and block admission occur strictly once per token (verified \texttt{total == 517} on H100 SXM).
+with $W_{\mathrm{down}}\in\mathbb R^{256\times 4096}$, $W_{\mathrm{up}}\in\mathbb R^{4096\times 256}$, and zero-initialized output scale $\gamma_h$ yielding $r_t=r_t^{(1)}+\gamma_h r_t^{(2)}$. In the archived H100 check, each token was written and admitted once (\texttt{total == 517}).
